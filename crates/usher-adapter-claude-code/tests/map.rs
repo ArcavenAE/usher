@@ -483,6 +483,45 @@ fn a_key_found_in_a_layer_outside_its_scopes_is_unread_and_never_feeds_the_value
     );
 }
 
+/// The same holds for the local file: `autoMode.allow` set there is declared and not in
+/// effect, so the local row is unread and the user file alone decides the value.
+#[test]
+fn an_auto_mode_key_in_the_local_file_is_unread_and_never_feeds_the_value() {
+    let rig = Rig::new();
+    rig.write(
+        &rig.user_file(),
+        r#"{"autoMode": {"allow": ["user rule"]}}"#,
+    );
+    rig.write(
+        &rig.local_file(),
+        r#"{"autoMode": {"allow": ["local rule"]}}"#,
+    );
+    let map = rig.seed_map(&[]);
+    let user = reading(&map, "autoMode.allow", "user");
+    assert_eq!(user.status, ReadingStatus::InEffect);
+    assert_eq!(user.value, text("user rule"));
+    let local = reading(&map, "autoMode.allow", "local");
+    assert_eq!(local.status, ReadingStatus::Unread);
+    assert_eq!(
+        local.note.as_deref(),
+        Some("not read from local for this key; knowledge item claude-code.key-automode-allow"),
+        "{local:?}"
+    );
+    assert_eq!(
+        local.value,
+        text("local rule"),
+        "a readable key's value is shown"
+    );
+    assert!(
+        readings(&map, "autoMode.allow")
+            .iter()
+            .filter(|r| r.status == ReadingStatus::InEffect)
+            .all(|r| r.layer == "user"),
+        "{:?}",
+        readings(&map, "autoMode.allow")
+    );
+}
+
 #[test]
 fn a_sensitive_key_found_outside_its_scopes_is_unread_and_shows_no_value() {
     let rig = Rig::new();
