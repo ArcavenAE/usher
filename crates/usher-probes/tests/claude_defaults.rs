@@ -86,6 +86,11 @@ fn a_claude_that_splices_the_built_ins_back_in_is_a_failed_result() {
     let rendered = run_probe(&scratch, bin.as_os_str()).expect("a measured result");
     assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
     assert!(rendered.contains(r#"version = "2.1.400""#), "{rendered}");
+    // The result must come from a claim that wrote its one-entry settings.
+    assert!(
+        scratch.home().join(".claude/settings.json").is_file(),
+        "the claim wrote no user settings file"
+    );
 }
 
 #[test]
