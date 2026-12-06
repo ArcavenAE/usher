@@ -7,7 +7,7 @@
 use std::{fs, path::PathBuf};
 
 use usher_core::{
-    ALL, DELEGATED_INSTALLERS, DELEGATED_NOTE, PROFILE_VERSION, Place, descriptor,
+    ALL, DELEGATED_INSTALLERS, DELEGATED_NOTE, Method, PROFILE_VERSION, Place, descriptor,
     render_behavioral_profile,
 };
 
@@ -16,6 +16,13 @@ const DELEGATED_HEADING: &str = "## Delegated runs";
 
 fn published_file() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/behavioral-profile.md")
+}
+
+fn method_word(method: Method) -> &'static str {
+    match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+    }
 }
 
 fn place_word(place: Place) -> &'static str {
@@ -89,9 +96,15 @@ fn every_registered_call_is_listed_with_endpoint_purpose_and_fields() {
             d.name
         );
         assert!(
-            calls.contains(&format!("https://{}{}", d.host, d.path)),
-            "call `{}` does not show its endpoint `https://{}{}`:\n{calls}",
+            calls.contains(&format!(
+                "- endpoint: {} https://{}{}",
+                method_word(d.method),
+                d.host,
+                d.path
+            )),
+            "call `{}` does not show `- endpoint: {} https://{}{}`:\n{calls}",
             d.name,
+            method_word(d.method),
             d.host,
             d.path
         );
@@ -101,7 +114,7 @@ fn every_registered_call_is_listed_with_endpoint_purpose_and_fields() {
             d.name
         );
         assert!(
-            calls.contains(&d.max_body_bytes.to_string()),
+            calls.contains(&format!("- answer limit: {} bytes", d.max_body_bytes)),
             "call `{}` does not show its answer limit {}:\n{calls}",
             d.name,
             d.max_body_bytes
@@ -128,7 +141,12 @@ fn every_delegated_installer_is_listed_with_the_fixed_note() {
     let delegated = section(&profile, DELEGATED_HEADING);
     assert!(!DELEGATED_INSTALLERS.is_empty());
     for installer in DELEGATED_INSTALLERS {
-        let line = format!("- {}: {}", installer.name, installer.note);
+        assert_eq!(
+            installer.note, DELEGATED_NOTE,
+            "installer `{}` must carry the fixed note, so the profile cannot say more or less",
+            installer.name
+        );
+        let line = format!("- {}: {}", installer.name, DELEGATED_NOTE);
         assert!(
             delegated.contains(&line),
             "installer `{}` is not listed as `{line}`:\n{delegated}",
