@@ -199,13 +199,13 @@ fn the_published_file_is_exactly_what_the_registry_generates() {
     let path = published_file();
     let on_disk = fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
-            "the published profile {} is missing or unreadable ({e}); generate it from the registry",
+            "the published profile {} is missing or unreadable ({e}); generate it with `cargo run -p usher-core --example behavioral_profile > docs/behavioral-profile.md`",
             path.display()
         )
     });
     assert_eq!(
         on_disk,
         render_behavioral_profile(),
-        "docs/behavioral-profile.md is out of step with the egress registry; regenerate it"
+        "docs/behavioral-profile.md is out of step with the egress registry; regenerate it with `cargo run -p usher-core --example behavioral_profile > docs/behavioral-profile.md`"
     );
 }

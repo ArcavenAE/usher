@@ -2,7 +2,7 @@
 
 profile-version: 1
 
-Generated from the egress registry in usher-core. Do not edit by hand; regenerate it with `cargo run -p usher-core --example behavioral_profile`.
+Generated from the egress registry in usher-core. Do not edit by hand; regenerate it with `cargo run -p usher-core --example behavioral_profile > docs/behavioral-profile.md`.
 
 ## Usher's own calls
 

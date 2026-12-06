@@ -51,7 +51,7 @@ pub fn render_behavioral_profile() -> String {
     let _ = writeln!(out, "profile-version: {PROFILE_VERSION}\n");
     out.push_str(
         "Generated from the egress registry in usher-core. Do not edit by hand; \
-         regenerate it with `cargo run -p usher-core --example behavioral_profile`.\n\n",
+         regenerate it with `cargo run -p usher-core --example behavioral_profile > docs/behavioral-profile.md`.\n\n",
     );
 
     out.push_str("## Usher's own calls\n");
