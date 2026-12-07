@@ -7,6 +7,7 @@
 
 use std::{error::Error, fmt};
 
+mod behind;
 mod egress;
 mod environment;
 mod listing;
@@ -15,6 +16,7 @@ mod profile;
 mod tools;
 mod version;
 
+pub use behind::{CheckSwitch, CurrentSource, SourceError, check_row};
 pub use egress::{
     ALL, Class, DELEGATED_INSTALLERS, DELEGATED_NOTE, DelegatedInstaller, Descriptor, Egress,
     Field, Method, PersonStartedOnly, Place, Policy, Port, Request, Response, Transport,
