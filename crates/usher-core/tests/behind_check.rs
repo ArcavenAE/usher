@@ -47,8 +47,12 @@ const BREW_ARGV: [&str; 3] = ["brew", "outdated", "--json=v2"];
 /// the check takes the path as an input.
 const CACHE_PATH: &str = "/cache/api/internal/packages.arm64_tahoe.jws.json";
 
-/// The freshness bound the tests pass in. It is an input, not a proposal.
-const BOUND: Duration = Duration::from_secs(3600);
+/// The freshness bound the tests pass in: 86400 seconds, director's ruling 01M98XQ9GY.
+/// It matches brew's default auto-update interval, `HOMEBREW_AUTO_UPDATE_SECS`, whose
+/// default is 86400 (`Library/Homebrew/env_config.rb:115-129`, the default at `:128`), so
+/// a person who runs brew normally stays fresh and an idle cache reads unknown. The check
+/// still takes the bound as an input.
+const BOUND: Duration = Duration::from_secs(86_400);
 
 /// `brew outdated --json=v2` as Homebrew 7.0.17 printed it (recorded 2026-12-07, tap
 /// formulae shown by full name, the pinned and the unpinned entry), cut to three entries.

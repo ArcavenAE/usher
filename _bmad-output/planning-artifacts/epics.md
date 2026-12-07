@@ -550,6 +550,12 @@ So that I know what I have before I try to use it (FR-9).
 **When** the list is produced
 **Then** that tool is reported as an error with the failing command and its exit status, never as current
 
+**Refinement under I-1094 (director 01M98XQ9GY, 2026-12-07):** a tool reads current only on a positive sign that its installer reached its source, so absence from an outdated list is never that sign. For mise the sign is a version printed by `mise latest <tool>`, one query per tool. For brew the sign is `brew outdated --json=v2` read while the age of brew's API cache is under 86400 seconds. The error line above applies as follows:
+- an installer that cannot be started reads unknown with the cause, for both installers;
+- a brew command that exits nonzero is an error row with the command and its exit status;
+- a mise query that exits nonzero reads unknown, since a missing tool is not a failed installer;
+- brew output that is not the v2 shape is an error row, and a stale, missing or unreadable cache reads unknown.
+
 ### Story 2.2: Installer-level drift and failure modes
 
 As a fleet engineer,

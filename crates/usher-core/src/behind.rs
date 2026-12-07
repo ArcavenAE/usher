@@ -66,8 +66,10 @@ pub trait ApiCache {
 
 /// Where the check reads brew's API cache and how old it may be.
 ///
-/// Both values are inputs: the tests take them as given, so the values stay open for a
-/// ruling.
+/// Both values are inputs: the tests take them as given. The ruled bound is 86400 seconds
+/// (director 01M98XQ9GY), brew's own default auto-update interval,
+/// `HOMEBREW_AUTO_UPDATE_SECS` (`Library/Homebrew/env_config.rb:115-129`, default at
+/// `:128`).
 #[derive(Clone, Copy)]
 pub struct BrewApi<'a> {
     /// Reads the age of the cache file.
