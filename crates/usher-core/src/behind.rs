@@ -1,13 +1,20 @@
-//! The behind-check of `usher tools` (story 2.1, part 2): ask the owning installer
-//! which tools are outdated and say whether each installed copy is behind.
+//! The behind-check of `usher tools` (story 2.1, part 2): ask each installer for the
+//! newest version of an installed tool and say whether the installed copy is behind.
 //!
-//! Operator ruling I-1094: usher runs `brew outdated --json` and `mise outdated --json`,
-//! the installer makes its own network calls, and both are delegated runs under AD-15.
-//! Usher sends nothing itself. The check has its own off switch: a config key, with an
-//! environment variable that overrides it, and no command-line flag.
+//! Operator ruling I-1094: the installer makes its own network calls, both runs are
+//! delegated under AD-15, and usher sends nothing itself. Director ruling 01M98X7109,
+//! under I-1094: absence from an installer's outdated list is not evidence that a tool is
+//! current. A tool reads current only on a positive sign that the installer reached its
+//! source, and otherwise reads unknown. For mise the query is `mise latest <tool>`, one
+//! per tool, because `mise outdated --json` prints `{}` offline. For brew the query is
+//! `brew outdated --json=v2`, trusted only while brew's own API cache is fresh. The check
+//! has its own off switch: a config key, with an environment variable that overrides it,
+//! and no command-line flag.
 //!
 //! This is the Red Gate stub. It has the API the tests call and gives wrong answers on
 //! purpose, so each test fails on its assertion and not on a build error.
+
+use std::{path::Path, time::Duration};
 
 use crate::{Installer, Recorded, ToolRow, Verdict};
 
@@ -50,20 +57,42 @@ pub trait Runner {
     fn run(&self, argv: &[&str], env: &[(&str, &str)]) -> Result<RunOutput, String>;
 }
 
-/// The environment an installer's outdated query carries.
-pub fn outdated_env(installer: Installer) -> &'static [(&'static str, &'static str)] {
+/// The age of a file, as the check reads brew's API cache.
+pub trait ApiCache {
+    /// How long ago `path` was last written. An error means the age could not be read
+    /// (the file is missing or unreadable) and carries the cause.
+    fn age(&self, path: &Path) -> Result<Duration, String>;
+}
+
+/// Where the check reads brew's API cache and how old it may be.
+///
+/// Both values are inputs: the tests take them as given, so the values stay open for a
+/// ruling.
+#[derive(Clone, Copy)]
+pub struct BrewApi<'a> {
+    /// Reads the age of the cache file.
+    pub cache: &'a dyn ApiCache,
+    /// The cache file the age is read from.
+    pub path: &'a Path,
+    /// A cache younger than this is fresh; one this old or older is stale.
+    pub bound: Duration,
+}
+
+/// The environment an installer's query carries.
+pub fn query_env(installer: Installer) -> &'static [(&'static str, &'static str)] {
     let _ = installer;
     &[("MISE_OFFLINE", "1")]
 }
 
-/// Fills in the current version and the verdict of each row, running each installer's
-/// outdated query at most once.
+/// Fills in the current version and the verdict of each row: brew's outdated query at
+/// most once, and one `mise latest <tool>` per mise tool.
 pub fn check_rows(
     rows: Vec<(ToolRow, Recorded)>,
     switch: CheckSwitch,
     runner: &dyn Runner,
+    brew_api: &BrewApi<'_>,
 ) -> Vec<ToolRow> {
-    let _ = (switch, runner);
+    let _ = (switch, runner, brew_api);
     rows.into_iter()
         .map(|(row, _)| ToolRow {
             verdict: Verdict::Current,

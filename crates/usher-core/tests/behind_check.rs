@@ -1,19 +1,25 @@
-//! Story 2.1, part 2: the behind-check, under operator ruling I-1094.
+//! Story 2.1, part 2: the behind-check, under operator ruling I-1094 and director ruling
+//! 01M98X7109.
 //!
-//! Usher runs `brew outdated --json` and `mise outdated --json`; the installer makes its
-//! own network calls and usher sends nothing itself. A tool the installer lists as
-//! outdated reads behind; one it does not list reads current. With the check off, or an
-//! installer out of reach, a tool reads unknown and never current. An installer command
-//! that fails is an error row naming the command and its exit status.
+//! The installer makes its own network calls and usher sends nothing itself. Being absent
+//! from an installer's outdated list is not evidence that a tool is current: a tool reads
+//! current only on a positive sign that the installer reached its source, and otherwise
+//! reads unknown, never current. For mise the sign is a version printed by
+//! `mise latest <tool>`, asked once per tool. For brew the sign is a fresh API cache: the
+//! answer of `brew outdated --json=v2` counts only while brew's own API cache is younger
+//! than a bound. An installer command that exits nonzero (brew) is an error row naming
+//! the command and its exit status.
 //!
-//! The runner is a fake held in memory: no test starts a process or touches a network.
+//! The runner and the cache are fakes held in memory: no test starts a process, reads a
+//! file or touches a network. The cache path and the freshness bound are inputs of the
+//! check, so the tests pass them in and the values stay open for a ruling.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, path::Path, time::Duration};
 
 use usher_core::{
-    BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, CheckSwitch, HintKind, InstallState, Installer, Reading,
-    Recorded, RunOutput, Runner, ToolRow, Verdict, check_rows, command_text, no_update_env,
-    outdated_env, resolve_switch,
+    ApiCache, BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, BrewApi, CheckSwitch, HintKind, InstallState,
+    Installer, Reading, Recorded, RunOutput, Runner, ToolRow, Verdict, check_rows, command_text,
+    query_env, resolve_switch,
 };
 
 const NOT_RUN: &str = "version check not run";
@@ -30,25 +36,37 @@ const CODEX: Recorded = Recorded {
     installer: Installer::Mise,
     package: "codex",
 };
+const BEADS: Recorded = Recorded {
+    installer: Installer::Mise,
+    package: "github:steveyegge/beads",
+};
 
-const BREW_ARGV: [&str; 3] = ["brew", "outdated", "--json"];
-const MISE_ARGV: [&str; 3] = ["mise", "outdated", "--json"];
+const BREW_ARGV: [&str; 3] = ["brew", "outdated", "--json=v2"];
 
-/// What `brew outdated --json` prints when sideshow is outdated.
-const BREW_SIDESHOW_OUTDATED: &str = r#"{"formulae":[{"name":"arcavenae/tap/sideshow","installed_versions":["1.2.0"],"current_version":"1.3.0","pinned":false,"pinned_version":null}],"casks":[]}"#;
+/// The cache file the tests ask about. The real file name carries the host's bottle tag;
+/// the check takes the path as an input.
+const CACHE_PATH: &str = "/cache/api/internal/packages.arm64_tahoe.jws.json";
 
-/// What `brew outdated --json` prints when nothing is outdated.
+/// The freshness bound the tests pass in. It is an input, not a proposal.
+const BOUND: Duration = Duration::from_secs(3600);
+
+/// `brew outdated --json=v2` as Homebrew 7.0.17 printed it (recorded 2026-12-07, tap
+/// formulae shown by full name, the pinned and the unpinned entry), cut to three entries.
+const BREW_SIDESHOW_OUTDATED: &str = r#"{"formulae":[{"name":"arcavenae/tap/jr-a","installed_versions":["alpha-20261020.1"],"current_version":"alpha-20261117.2","pinned":false,"pinned_version":null},{"name":"nats-io/nats-tools/nats","installed_versions":["0.5.0"],"current_version":"0.5.2","pinned":false,"pinned_version":null},{"name":"arcavenae/tap/sideshow","installed_versions":["1.2.0"],"current_version":"1.3.0","pinned":false,"pinned_version":null}],"casks":[]}"#;
+
+/// What it prints when nothing is outdated.
 const BREW_NOTHING_OUTDATED: &str = r#"{"formulae":[],"casks":[]}"#;
 
-/// What `mise outdated --json` prints when codex is outdated.
-const MISE_CODEX_OUTDATED: &str = r#"{"codex":{"name":"codex","requested":"latest","current":"0.5.0","latest":"0.6.0","bump":"0.6.0"}}"#;
+/// The same formula name under another tap: not the recorded package.
+const BREW_OTHER_TAP_OUTDATED: &str = r#"{"formulae":[{"name":"othertap/tap/sideshow","installed_versions":["1.2.0"],"current_version":"9.9.9","pinned":false,"pinned_version":null}],"casks":[]}"#;
 
 type Call = (Vec<String>, Vec<(String, String)>);
 
-/// A runner that answers from fixed results and records every call.
+/// A runner that answers from fixed results and records every call. A mise answer is
+/// looked up by the tool argument of `mise latest <tool>`.
 struct FakeRunner {
     brew: Result<RunOutput, String>,
-    mise: Result<RunOutput, String>,
+    mise: Vec<(String, Result<RunOutput, String>)>,
     calls: RefCell<Vec<Call>>,
 }
 
@@ -59,21 +77,39 @@ fn printed(stdout: &str) -> Result<RunOutput, String> {
     })
 }
 
+fn exited(status: i32, stdout: &str) -> Result<RunOutput, String> {
+    Ok(RunOutput {
+        status,
+        stdout: stdout.to_string(),
+    })
+}
+
 impl FakeRunner {
-    fn new(brew: Result<RunOutput, String>, mise: Result<RunOutput, String>) -> Self {
+    fn new(brew: Result<RunOutput, String>, mise: Vec<(&str, Result<RunOutput, String>)>) -> Self {
         Self {
             brew,
-            mise,
+            mise: mise
+                .into_iter()
+                .map(|(tool, out)| (tool.to_string(), out))
+                .collect(),
             calls: RefCell::new(Vec::new()),
         }
     }
 
     fn brew_printing(stdout: &str) -> Self {
-        Self::new(printed(stdout), printed("{}"))
+        Self::new(printed(stdout), Vec::new())
+    }
+
+    fn mise_answering(tool: &str, answer: Result<RunOutput, String>) -> Self {
+        Self::new(printed(BREW_NOTHING_OUTDATED), vec![(tool, answer)])
     }
 
     fn calls(&self) -> Vec<Call> {
         self.calls.borrow().clone()
+    }
+
+    fn argvs(&self) -> Vec<Vec<String>> {
+        self.calls().into_iter().map(|(argv, _)| argv).collect()
     }
 }
 
@@ -85,11 +121,53 @@ impl Runner for FakeRunner {
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
         ));
-        match argv.first().copied() {
-            Some("brew") => self.brew.clone(),
-            Some("mise") => self.mise.clone(),
+        match argv {
+            ["brew", ..] => self.brew.clone(),
+            ["mise", "latest", tool] => self
+                .mise
+                .iter()
+                .find(|(name, _)| name == tool)
+                .map(|(_, out)| out.clone())
+                .unwrap_or_else(|| panic!("the check asked mise about an unexpected tool: {tool}")),
             other => panic!("the check ran an unexpected command: {other:?}"),
         }
+    }
+}
+
+/// A cache whose file has a fixed age (or cannot be read), recording every path asked.
+struct FakeCache {
+    age: Result<Duration, String>,
+    asked: RefCell<Vec<String>>,
+}
+
+impl FakeCache {
+    fn aged(age: Duration) -> Self {
+        Self {
+            age: Ok(age),
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn fresh() -> Self {
+        Self::aged(Duration::from_secs(60))
+    }
+
+    fn unreadable(cause: &str) -> Self {
+        Self {
+            age: Err(cause.to_string()),
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.borrow().clone()
+    }
+}
+
+impl ApiCache for FakeCache {
+    fn age(&self, path: &Path) -> Result<Duration, String> {
+        self.asked.borrow_mut().push(path.display().to_string());
+        self.age.clone()
     }
 }
 
@@ -97,7 +175,7 @@ fn installed_row(name: &str, version: &str) -> ToolRow {
     ToolRow {
         name: name.to_string(),
         state: InstallState::Installed,
-        source: "brew (arcavenae/tap)".to_string(),
+        source: "installer".to_string(),
         installed: Reading::Known(version.to_string()),
         current: Reading::Unknown(NOT_RUN.to_string()),
         verdict: Verdict::Unknown(NOT_RUN.to_string()),
@@ -106,21 +184,67 @@ fn installed_row(name: &str, version: &str) -> ToolRow {
     }
 }
 
-fn one(row: ToolRow, recorded: Recorded, switch: CheckSwitch, runner: &FakeRunner) -> ToolRow {
-    let mut rows = check_rows(vec![(row, recorded)], switch, runner);
+fn many(
+    rows: Vec<(ToolRow, Recorded)>,
+    switch: CheckSwitch,
+    runner: &FakeRunner,
+    cache: &FakeCache,
+) -> Vec<ToolRow> {
+    let api = BrewApi {
+        cache,
+        path: Path::new(CACHE_PATH),
+        bound: BOUND,
+    };
+    check_rows(rows, switch, runner, &api)
+}
+
+fn one(
+    row: ToolRow,
+    recorded: Recorded,
+    switch: CheckSwitch,
+    runner: &FakeRunner,
+    cache: &FakeCache,
+) -> ToolRow {
+    let mut rows = many(vec![(row, recorded)], switch, runner, cache);
     assert_eq!(rows.len(), 1, "one row in, one row out");
     rows.remove(0)
 }
 
-#[test]
-fn a_brew_tool_the_installer_lists_as_outdated_reads_behind_with_the_update_command() {
-    let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
-    let row = one(
+fn brew_row(runner: &FakeRunner, cache: &FakeCache) -> ToolRow {
+    one(
         installed_row("sideshow", "1.2.0"),
         SIDESHOW,
         CheckSwitch::On,
+        runner,
+        cache,
+    )
+}
+
+fn mise_row(installed: &str, answer: Result<RunOutput, String>) -> (ToolRow, FakeRunner) {
+    let runner = FakeRunner::mise_answering("codex", answer);
+    let row = one(
+        installed_row("codex", installed),
+        CODEX,
+        CheckSwitch::On,
         &runner,
+        &FakeCache::fresh(),
     );
+    (row, runner)
+}
+
+fn reason(verdict: &Verdict) -> &str {
+    match verdict {
+        Verdict::Unknown(why) => why,
+        other => panic!("expected an unknown verdict, got {other:?}"),
+    }
+}
+
+// brew: the answer counts only while brew's API cache is fresh.
+
+#[test]
+fn a_brew_tool_listed_while_the_api_cache_is_fresh_reads_behind_with_the_update_command() {
+    let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Behind);
     assert_eq!(row.current, Reading::Known("1.3.0".to_string()));
     let hint = row
@@ -138,166 +262,122 @@ fn a_brew_tool_the_installer_lists_as_outdated_reads_behind_with_the_update_comm
 }
 
 #[test]
-fn a_mise_tool_the_installer_lists_as_outdated_reads_behind_with_the_update_command() {
-    let runner = FakeRunner::new(printed("{}"), printed(MISE_CODEX_OUTDATED));
-    let row = one(
-        installed_row("codex", "0.5.0"),
-        CODEX,
-        CheckSwitch::On,
-        &runner,
-    );
-    assert_eq!(row.verdict, Verdict::Behind);
-    assert_eq!(row.current, Reading::Known("0.6.0".to_string()));
-    let hint = row
-        .hint
-        .expect("a behind row shows the owning installer's command");
-    assert_eq!(
-        hint.command,
-        command_text(Installer::Mise, HintKind::Update, CODEX.package)
-    );
-}
-
-#[test]
-fn a_tool_the_installer_does_not_list_reads_current_with_no_command() {
+fn a_brew_tool_not_listed_while_the_api_cache_is_fresh_reads_current_with_no_command() {
     let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
-    let row = one(
-        installed_row("sideshow", "1.2.0"),
-        SIDESHOW,
-        CheckSwitch::On,
-        &runner,
-    );
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Current);
     assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
     assert!(row.hint.is_none(), "a current tool needs no command");
 }
 
 #[test]
-fn each_installer_is_asked_once_with_exactly_the_two_ruled_commands() {
-    let runner = FakeRunner::new(
-        printed(BREW_SIDESHOW_OUTDATED),
-        printed(MISE_CODEX_OUTDATED),
-    );
-    let rows = check_rows(
+fn a_cache_one_second_under_the_bound_is_fresh() {
+    // Homebrew treats a file as fresh while `Time.now - stale_seconds < mtime`, so an age
+    // under the bound is fresh (Library/Homebrew/api.rb, `skip_download?`).
+    let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+    let cache = FakeCache::aged(BOUND - Duration::from_secs(1));
+    let row = brew_row(&runner, &cache);
+    assert_eq!(row.verdict, Verdict::Current);
+    assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
+}
+
+#[test]
+fn a_brew_tool_not_listed_while_the_api_cache_is_stale_reads_unknown_never_current() {
+    // An age equal to the bound is stale, as in Homebrew's own strict comparison.
+    for age in [BOUND, BOUND * 100] {
+        let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+        let row = brew_row(&runner, &FakeCache::aged(age));
+        assert!(
+            matches!(row.verdict, Verdict::Unknown(_)),
+            "a cache of age {age:?} is stale, so brew's empty list proves nothing; got {:?}",
+            row.verdict
+        );
+        assert!(
+            matches!(row.current, Reading::Unknown(_)),
+            "{:?}",
+            row.current
+        );
+        assert!(row.hint.is_none());
+    }
+}
+
+#[test]
+fn a_stale_cache_reason_says_the_data_is_stale() {
+    let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+    let row = brew_row(&runner, &FakeCache::aged(BOUND * 2));
+    let why = reason(&row.verdict).to_lowercase();
+    assert!(why.contains("stale"), "the reason names the cache: {why}");
+}
+
+#[test]
+fn a_missing_or_unreadable_api_cache_reads_unknown_with_the_cause_never_current() {
+    for cause in ["No such file or directory", "Permission denied"] {
+        let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+        let row = brew_row(&runner, &FakeCache::unreadable(cause));
+        let why = reason(&row.verdict);
+        assert!(why.contains(cause), "the reason carries the cause: {why}");
+        assert!(matches!(row.current, Reading::Unknown(_)));
+        assert!(
+            row.error.is_none(),
+            "an unreadable cache is unknown, not an error row"
+        );
+    }
+}
+
+#[test]
+fn the_brew_cache_is_read_once_at_the_path_the_check_was_given() {
+    let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
+    let cache = FakeCache::fresh();
+    let rows = many(
         vec![
             (installed_row("sideshow", "1.2.0"), SIDESHOW),
             (installed_row("kos", "0.9.0"), KOS),
-            (installed_row("codex", "0.5.0"), CODEX),
         ],
         CheckSwitch::On,
         &runner,
+        &cache,
     );
-    assert_eq!(rows.len(), 3);
-    let argvs: Vec<Vec<String>> = runner.calls().into_iter().map(|(argv, _)| argv).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(cache.asked(), vec![CACHE_PATH.to_string()]);
     assert_eq!(
-        argvs.len(),
-        2,
-        "one run per installer, not one per row: {argvs:?}"
-    );
-    assert!(
-        argvs.contains(&BREW_ARGV.map(String::from).to_vec()),
-        "{argvs:?}"
-    );
-    assert!(
-        argvs.contains(&MISE_ARGV.map(String::from).to_vec()),
-        "{argvs:?}"
+        runner.argvs(),
+        vec![BREW_ARGV.map(String::from).to_vec()],
+        "brew is asked once, not once per row"
     );
     assert_eq!(rows[0].verdict, Verdict::Behind);
     assert_eq!(
         rows[1].verdict,
         Verdict::Current,
-        "kos is not in brew's outdated list"
+        "kos is not in a fresh brew list"
     );
-    assert_eq!(rows[2].verdict, Verdict::Behind);
 }
 
 #[test]
-fn each_query_carries_the_environment_the_outdated_table_names() {
-    let runner = FakeRunner::new(printed(BREW_NOTHING_OUTDATED), printed("{}"));
-    let _ = check_rows(
-        vec![
-            (installed_row("sideshow", "1.2.0"), SIDESHOW),
-            (installed_row("codex", "0.5.0"), CODEX),
-        ],
-        CheckSwitch::On,
-        &runner,
-    );
-    let calls = runner.calls();
-    assert_eq!(calls.len(), 2, "both installers are asked");
-    for (argv, env) in calls {
-        let installer = if argv[0] == "brew" {
-            Installer::Brew
-        } else {
-            Installer::Mise
-        };
-        let want: Vec<(String, String)> = outdated_env(installer)
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect();
-        assert_eq!(env, want, "the environment of `{}`", argv.join(" "));
-    }
-}
-
-#[test]
-fn the_brew_query_keeps_the_no_update_environment_and_the_mise_query_is_not_offline() {
+fn a_tap_formula_is_matched_by_its_full_name_as_brew_prints_it() {
+    // Recorded fixture: brew prints a tap formula as `<user>/<tap>/<name>`.
+    let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
+    let row = brew_row(&runner, &FakeCache::fresh());
+    assert_eq!(row.verdict, Verdict::Behind);
+    // The same short name under another tap is another formula.
+    let runner = FakeRunner::brew_printing(BREW_OTHER_TAP_OUTDATED);
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(
-        outdated_env(Installer::Brew),
-        no_update_env(Installer::Brew),
-        "brew must not update, clean up or send analytics on a query"
+        row.verdict,
+        Verdict::Current,
+        "a formula of another tap does not make this one behind"
     );
-    assert!(
-        outdated_env(Installer::Mise)
-            .iter()
-            .all(|(name, _)| *name != "MISE_OFFLINE"),
-        "mise asks its own network for the latest version, so it cannot run offline"
-    );
+    assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
 }
 
 #[test]
-fn with_the_check_off_no_installer_runs_and_the_tool_reads_unknown_never_current() {
-    let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
-    let row = one(
-        installed_row("sideshow", "1.2.0"),
-        SIDESHOW,
-        CheckSwitch::Off,
-        &runner,
-    );
+fn a_brew_installer_that_cannot_be_run_reads_unknown_with_the_cause_never_current() {
+    let runner = FakeRunner::new(Err("brew: command not found".to_string()), Vec::new());
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert!(
-        runner.calls().is_empty(),
-        "the off switch gates the run itself"
+        reason(&row.verdict).contains("brew: command not found"),
+        "the reason carries the cause: {:?}",
+        row.verdict
     );
-    match &row.verdict {
-        Verdict::Unknown(why) => {
-            assert!(
-                why.contains("off"),
-                "the reason says the check is off: {why}"
-            );
-        }
-        other => panic!("an off check must read unknown, got {other:?}"),
-    }
-    assert!(
-        matches!(row.current, Reading::Unknown(_)),
-        "{:?}",
-        row.current
-    );
-    assert!(row.hint.is_none());
-}
-
-#[test]
-fn an_installer_that_cannot_be_run_reads_unknown_with_the_cause_never_current() {
-    let runner = FakeRunner::new(Err("brew: command not found".to_string()), printed("{}"));
-    let row = one(
-        installed_row("sideshow", "1.2.0"),
-        SIDESHOW,
-        CheckSwitch::On,
-        &runner,
-    );
-    match &row.verdict {
-        Verdict::Unknown(why) => assert!(
-            why.contains("brew: command not found"),
-            "the reason carries the cause: {why}"
-        ),
-        other => panic!("an installer out of reach must read unknown, got {other:?}"),
-    }
     assert!(matches!(row.current, Reading::Unknown(_)));
     assert!(
         row.error.is_none(),
@@ -306,20 +386,9 @@ fn an_installer_that_cannot_be_run_reads_unknown_with_the_cause_never_current() 
 }
 
 #[test]
-fn an_installer_command_that_exits_nonzero_is_an_error_row_naming_the_command_and_status() {
-    let runner = FakeRunner::new(
-        Ok(RunOutput {
-            status: 1,
-            stdout: String::new(),
-        }),
-        printed("{}"),
-    );
-    let row = one(
-        installed_row("sideshow", "1.2.0"),
-        SIDESHOW,
-        CheckSwitch::On,
-        &runner,
-    );
+fn a_brew_command_that_exits_nonzero_is_an_error_row_naming_the_command_and_status() {
+    let runner = FakeRunner::new(exited(1, ""), Vec::new());
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(
         row.verdict,
         Verdict::Error,
@@ -327,7 +396,7 @@ fn an_installer_command_that_exits_nonzero_is_an_error_row_naming_the_command_an
     );
     let error = row.error.expect("an error row says what failed");
     assert!(
-        error.contains("brew outdated --json"),
+        error.contains("brew outdated --json=v2"),
         "names the command: {error}"
     );
     assert!(
@@ -337,28 +406,274 @@ fn an_installer_command_that_exits_nonzero_is_an_error_row_naming_the_command_an
 }
 
 #[test]
-fn output_that_is_not_json_is_an_error_row_naming_the_command_never_current() {
+fn brew_output_that_is_not_json_is_an_error_row_naming_the_command_never_current() {
     let runner = FakeRunner::brew_printing("Error: something went wrong");
-    let row = one(
-        installed_row("sideshow", "1.2.0"),
-        SIDESHOW,
-        CheckSwitch::On,
-        &runner,
-    );
+    let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Error);
     let error = row.error.expect("an error row says what failed");
     assert!(
-        error.contains("brew outdated --json"),
+        error.contains("brew outdated --json=v2"),
         "names the command: {error}"
     );
 }
 
 #[test]
-fn an_installed_version_that_is_not_known_reads_unknown_never_current() {
-    let mut row = installed_row("sideshow", "1.2.0");
-    row.installed = Reading::Unknown("receipt unreadable".to_string());
+fn brew_json_without_a_formulae_list_is_an_error_row_never_current() {
+    let runner = FakeRunner::brew_printing("{}");
+    let row = brew_row(&runner, &FakeCache::fresh());
+    assert_eq!(
+        row.verdict,
+        Verdict::Error,
+        "an answer that is not the v2 shape proves nothing"
+    );
+    assert!(row.error.is_some());
+}
+
+// mise: one `mise latest <tool>` per tool; a printed version is the positive sign.
+
+#[test]
+fn a_mise_tool_whose_latest_is_newer_reads_behind_with_the_update_command() {
+    let (row, _) = mise_row("0.5.0", printed("0.6.0\n"));
+    assert_eq!(row.verdict, Verdict::Behind);
+    assert_eq!(row.current, Reading::Known("0.6.0".to_string()));
+    let hint = row
+        .hint
+        .expect("a behind row shows the owning installer's command");
+    assert_eq!(hint.kind, HintKind::Update);
+    assert_eq!(
+        hint.command,
+        command_text(Installer::Mise, HintKind::Update, CODEX.package)
+    );
+}
+
+#[test]
+fn versions_are_compared_by_number_not_by_text() {
+    let (row, _) = mise_row("1.2.0", printed("1.10.0\n"));
+    assert_eq!(row.verdict, Verdict::Behind, "1.10.0 is newer than 1.2.0");
+}
+
+#[test]
+fn a_mise_tool_whose_latest_equals_the_installed_version_reads_current_with_no_command() {
+    let (row, _) = mise_row("0.6.0", printed("0.6.0\n"));
+    assert_eq!(row.verdict, Verdict::Current);
+    assert_eq!(row.current, Reading::Known("0.6.0".to_string()));
+    assert!(row.hint.is_none(), "a current tool needs no command");
+}
+
+#[test]
+fn a_mise_latest_that_exits_nonzero_reads_unknown_never_current() {
+    // Ruling 01M98X7109: a nonzero exit reads unknown. mise prints the failure on stderr
+    // and nothing on stdout; the exit status alone is not a sign either way.
+    let (row, _) = mise_row("0.5.0", exited(1, ""));
+    let why = reason(&row.verdict);
+    assert!(
+        why.contains("mise latest codex"),
+        "names the command: {why}"
+    );
+    assert!(why.contains('1'), "names the exit status: {why}");
+    assert!(matches!(row.current, Reading::Unknown(_)));
+    assert!(row.error.is_none());
+}
+
+#[test]
+fn a_mise_latest_that_prints_nothing_reads_unknown_never_current() {
+    for stdout in ["", "\n", "  \n"] {
+        let (row, _) = mise_row("0.5.0", printed(stdout));
+        assert!(
+            matches!(row.verdict, Verdict::Unknown(_)),
+            "empty output {stdout:?} is no sign, got {:?}",
+            row.verdict
+        );
+        assert!(matches!(row.current, Reading::Unknown(_)));
+    }
+}
+
+#[test]
+fn a_mise_latest_that_prints_something_that_is_not_a_version_reads_unknown_never_current() {
+    for stdout in ["mise ERROR codex not found in mise tool registry", "latest"] {
+        let (row, _) = mise_row("0.5.0", printed(stdout));
+        assert!(
+            matches!(row.verdict, Verdict::Unknown(_)),
+            "{stdout:?} is not a version, got {:?}",
+            row.verdict
+        );
+        assert!(matches!(row.current, Reading::Unknown(_)));
+    }
+}
+
+#[test]
+fn a_mise_that_cannot_be_run_reads_unknown_with_the_cause_never_current() {
+    let (row, _) = mise_row("0.5.0", Err("mise: command not found".to_string()));
+    assert!(
+        reason(&row.verdict).contains("mise: command not found"),
+        "the reason carries the cause: {:?}",
+        row.verdict
+    );
+    assert!(row.error.is_none());
+}
+
+#[test]
+fn each_mise_tool_is_asked_once_with_its_own_latest_query() {
+    let runner = FakeRunner::new(
+        printed(BREW_NOTHING_OUTDATED),
+        vec![
+            ("codex", printed("0.6.0\n")),
+            ("github:steveyegge/beads", printed("1.1.2\n")),
+        ],
+    );
+    let rows = many(
+        vec![
+            (installed_row("codex", "0.5.0"), CODEX),
+            (installed_row("bd", "1.1.2"), BEADS),
+        ],
+        CheckSwitch::On,
+        &runner,
+        &FakeCache::fresh(),
+    );
+    let mut argvs = runner.argvs();
+    argvs.sort();
+    assert_eq!(
+        argvs,
+        vec![
+            vec!["mise", "latest", "codex"],
+            vec!["mise", "latest", "github:steveyegge/beads"],
+        ],
+        "one query per tool, and no brew run for mise-only rows"
+    );
+    assert_eq!(rows[0].verdict, Verdict::Behind);
+    assert_eq!(rows[1].verdict, Verdict::Current);
+}
+
+#[test]
+fn a_mise_row_never_reads_the_brew_cache_and_a_stale_brew_cache_does_not_touch_it() {
+    let runner = FakeRunner::mise_answering("codex", printed("0.6.0\n"));
+    let cache = FakeCache::aged(BOUND * 10);
+    let row = one(
+        installed_row("codex", "0.5.0"),
+        CODEX,
+        CheckSwitch::On,
+        &runner,
+        &cache,
+    );
+    assert!(cache.asked().is_empty(), "brew's cache is brew's sign only");
+    assert_eq!(row.verdict, Verdict::Behind);
+}
+
+#[test]
+fn a_stale_brew_cache_leaves_a_mise_tool_in_the_same_run_measured() {
+    let runner = FakeRunner::new(
+        printed(BREW_NOTHING_OUTDATED),
+        vec![("codex", printed("0.5.0\n"))],
+    );
+    let rows = many(
+        vec![
+            (installed_row("sideshow", "1.2.0"), SIDESHOW),
+            (installed_row("codex", "0.5.0"), CODEX),
+        ],
+        CheckSwitch::On,
+        &runner,
+        &FakeCache::aged(BOUND * 10),
+    );
+    assert!(
+        matches!(rows[0].verdict, Verdict::Unknown(_)),
+        "{:?}",
+        rows[0].verdict
+    );
+    assert_eq!(rows[1].verdict, Verdict::Current);
+}
+
+// The query environment, asserted exactly.
+
+#[test]
+fn the_brew_query_carries_exactly_the_no_update_environment() {
+    let expected: Vec<(&str, &str)> = vec![
+        ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+        ("HOMEBREW_NO_INSTALL_CLEANUP", "1"),
+        ("HOMEBREW_NO_ANALYTICS", "1"),
+        ("HOMEBREW_NO_ENV_HINTS", "1"),
+    ];
+    assert_eq!(query_env(Installer::Brew), expected.as_slice());
     let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
-    let row = one(row, SIDESHOW, CheckSwitch::On, &runner);
+    let _ = brew_row(&runner, &FakeCache::fresh());
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    let want: Vec<(String, String)> = expected
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    assert_eq!(calls[0].1, want, "the environment of the brew run");
+}
+
+#[test]
+fn the_mise_query_carries_exactly_no_variables() {
+    // mise asks its own network for the latest version, so it cannot run with
+    // MISE_OFFLINE: offline, `mise latest` can answer from a cache and read as a sign
+    // that it reached its source. This is where the story's "no-update switches set"
+    // yields to ruling 01M98X7109: mise has no other switch to set.
+    let empty: &[(&str, &str)] = &[];
+    assert_eq!(query_env(Installer::Mise), empty);
+    let (_, runner) = mise_row("0.5.0", printed("0.6.0\n"));
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].1.is_empty(),
+        "the environment of the mise run: {:?}",
+        calls[0].1
+    );
+}
+
+// The off switch, rows that need no answer, and the switch's own resolution.
+
+#[test]
+fn with_the_check_off_nothing_runs_and_the_tool_reads_unknown_never_current() {
+    let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+    let cache = FakeCache::fresh();
+    let row = one(
+        installed_row("sideshow", "1.2.0"),
+        SIDESHOW,
+        CheckSwitch::Off,
+        &runner,
+        &cache,
+    );
+    assert!(
+        runner.calls().is_empty(),
+        "the off switch gates the run itself"
+    );
+    assert!(cache.asked().is_empty(), "and the cache read");
+    assert!(
+        reason(&row.verdict).contains("off"),
+        "the reason says the check is off: {:?}",
+        row.verdict
+    );
+    assert!(
+        matches!(row.current, Reading::Unknown(_)),
+        "{:?}",
+        row.current
+    );
+    assert!(row.hint.is_none());
+}
+
+#[test]
+fn an_installed_version_that_is_not_known_reads_unknown_never_current() {
+    let mut brew = installed_row("sideshow", "1.2.0");
+    brew.installed = Reading::Unknown("receipt unreadable".to_string());
+    let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+    let row = one(
+        brew,
+        SIDESHOW,
+        CheckSwitch::On,
+        &runner,
+        &FakeCache::fresh(),
+    );
+    assert!(
+        matches!(row.verdict, Verdict::Unknown(_)),
+        "nothing to compare with, got {:?}",
+        row.verdict
+    );
+    let mut mise = installed_row("codex", "0.5.0");
+    mise.installed = Reading::Unknown("receipt unreadable".to_string());
+    let runner = FakeRunner::mise_answering("codex", printed("0.5.0\n"));
+    let row = one(mise, CODEX, CheckSwitch::On, &runner, &FakeCache::fresh());
     assert!(
         matches!(row.verdict, Verdict::Unknown(_)),
         "nothing to compare with, got {:?}",
@@ -381,16 +696,19 @@ fn missing_no_installer_and_error_rows_are_left_as_they_were_and_nothing_is_run(
 
     let before = vec![missing.clone(), none.clone(), broken.clone()];
     let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
-    let after = check_rows(
+    let cache = FakeCache::fresh();
+    let after = many(
         vec![(missing, SIDESHOW), (none, SIDESHOW), (broken, KOS)],
         CheckSwitch::On,
         &runner,
+        &cache,
     );
     assert_eq!(after, before);
     assert!(
         runner.calls().is_empty(),
         "no row needs an answer, so nothing runs"
     );
+    assert!(cache.asked().is_empty(), "and no cache is read");
 }
 
 #[test]

@@ -264,13 +264,15 @@ fn the_mise_no_update_environment_keeps_mise_offline() {
 }
 
 #[test]
-fn only_the_two_outdated_queries_are_allowed() {
-    // Operator ruling I-1094: the behind-check runs these two and nothing else.
+fn only_the_two_version_queries_are_allowed() {
+    // Operator ruling I-1094 and director ruling 01M98X7109: the behind-check runs these
+    // and nothing else. The mise list is the fixed prefix, and the check appends the one
+    // tool name to ask about.
     assert_eq!(
         allowed_invocations(),
         [
-            &["brew", "outdated", "--json"][..],
-            &["mise", "outdated", "--json"][..],
+            &["brew", "outdated", "--json=v2"][..],
+            &["mise", "latest"][..],
         ]
     );
     for invocation in allowed_invocations() {

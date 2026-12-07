@@ -17,8 +17,8 @@ mod tools;
 mod version;
 
 pub use behind::{
-    BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, CheckSwitch, RunOutput, Runner, check_rows, outdated_env,
-    resolve_switch,
+    ApiCache, BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, BrewApi, CheckSwitch, RunOutput, Runner,
+    check_rows, query_env, resolve_switch,
 };
 pub use egress::{
     ALL, Class, DELEGATED_INSTALLERS, DELEGATED_NOTE, DelegatedInstaller, Descriptor, Egress,
