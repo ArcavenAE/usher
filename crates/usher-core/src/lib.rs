@@ -16,7 +16,10 @@ mod profile;
 mod tools;
 mod version;
 
-pub use behind::{CheckSwitch, CurrentSource, SourceError, check_row};
+pub use behind::{
+    BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, CheckSwitch, RunOutput, Runner, check_rows, outdated_env,
+    resolve_switch,
+};
 pub use egress::{
     ALL, Class, DELEGATED_INSTALLERS, DELEGATED_NOTE, DelegatedInstaller, Descriptor, Egress,
     Field, Method, PersonStartedOnly, Place, Policy, Port, Request, Response, Transport,
