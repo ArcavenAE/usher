@@ -891,6 +891,7 @@ dependencies = [
 name = "usher-probes"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "usher-testkit",
 ]
 

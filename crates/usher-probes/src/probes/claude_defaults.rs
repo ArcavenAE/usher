@@ -6,19 +6,55 @@
 //! holds one entry and no `"$defaults"`, reads `claude auto-mode config`, and
 //! holds when the effective allow list is exactly that one entry.
 
-use std::ffi::OsStr;
+use std::{ffi::OsStr, fs};
 
 use usher_testkit::ScratchHome;
 
 use crate::{
     fragment::{Date, Fragment, Network},
     network::host_state,
-    run::{NotRun, Spec, run_with_host_state},
+    run::{Harness, Launcher, NotRun, Spec, Unmeasured, run_with_host_state},
 };
 
+/// The one allow entry the claim writes, and expects as the whole effective list.
+const ONLY_ENTRY: &str = "only-this";
+
 /// The allow rules in the JSON a `claude auto-mode` command prints.
-pub fn allow_rules(_json: &str) -> Result<Vec<String>, String> {
-    Ok(Vec::new())
+pub fn allow_rules(json: &str) -> Result<Vec<String>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("the output is not JSON: {err}"))?;
+    let allow = value
+        .get("allow")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "the output has no `allow` array".to_string())?;
+    allow
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "an `allow` entry is not a string".to_string())
+        })
+        .collect()
+}
+
+/// Starts `claude auto-mode <word>` through the launcher and reads its allow rules.
+fn auto_mode_allow(
+    harness: &Harness,
+    launcher: &Launcher<'_>,
+    word: &str,
+) -> Result<Vec<String>, String> {
+    let output = launcher
+        .run(&harness.path, &["auto-mode", word])
+        .map_err(|err| format!("`claude auto-mode {word}` did not run: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`claude auto-mode {word}` exited with {}",
+            output.status
+        ));
+    }
+    allow_rules(&String::from_utf8_lossy(&output.stdout))
+        .map_err(|err| format!("`claude auto-mode {word}`: {err}"))
 }
 
 /// Runs the probe under `scratch`, looking for `claude` on `search_path`
@@ -49,12 +85,25 @@ pub fn probe_on(
         &spec,
         scratch,
         today,
-        |_, _| Ok(()),
         |harness, launcher| {
-            launcher
-                .run(&harness.path, &["--version"])
-                .map_err(|err| crate::run::Unmeasured::Broken(err.to_string()))?;
-            Ok(false)
+            let built_in = auto_mode_allow(harness, launcher, "defaults")?;
+            if built_in.len() < 2 {
+                return Err(format!(
+                    "`claude auto-mode defaults` lists {} built-in allow rule(s); a replacement needs at least two to show",
+                    built_in.len()
+                ));
+            }
+            Ok(())
+        },
+        |harness, launcher| {
+            let dir = launcher.harness_home().join(".claude");
+            fs::create_dir_all(&dir).map_err(|err| Unmeasured::Broken(err.to_string()))?;
+            let settings = format!("{{\"autoMode\":{{\"allow\":[\"{ONLY_ENTRY}\"]}}}}\n");
+            fs::write(dir.join("settings.json"), settings)
+                .map_err(|err| Unmeasured::Broken(err.to_string()))?;
+            let effective =
+                auto_mode_allow(harness, launcher, "config").map_err(Unmeasured::Broken)?;
+            Ok(effective == [ONLY_ENTRY])
         },
     )
 }
