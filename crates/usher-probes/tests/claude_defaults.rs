@@ -5,8 +5,8 @@
 use std::{ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use usher_probes::{
-    fragment::Date,
-    probes::claude_defaults::{allow_rules, probe},
+    fragment::{Date, Network},
+    probes::claude_defaults::{allow_rules, probe_on},
     run::Unmeasured,
 };
 use usher_testkit::ScratchHome;
@@ -52,8 +52,11 @@ esac
     bin
 }
 
+/// Starts the fake `claude` on a host taken not to deny the network, so no
+/// start nests a sandbox and the tests reach their assertions under any outer
+/// profile.
 fn run_probe(scratch: &ScratchHome, bin: &OsStr) -> Result<String, String> {
-    probe(scratch, today(), Some(bin))
+    probe_on(Network::NotDenied, scratch, today(), Some(bin))
         .map(|f| f.render())
         .map_err(|e| e.to_string())
 }
@@ -65,7 +68,7 @@ fn the_built_in_rules_are_replaced_by_the_one_set_and_the_probe_passes() {
     let rendered = run_probe(&scratch, bin.as_os_str()).expect("a measured result");
     assert_eq!(
         rendered,
-        r#"{ version = "2.1.337", outcome = "passed", date = 2026-12-06, network = "denied" }"#
+        r#"{ version = "2.1.337", outcome = "passed", date = 2026-12-06, network = "not denied" }"#
     );
 }
 
@@ -98,7 +101,12 @@ fn a_control_with_one_built_in_rule_is_not_run_and_never_a_refutation() {
     let scratch = ScratchHome::new().expect("scratch home");
     // One built-in rule cannot show a replacement: the control must fail.
     let bin = fake_claude(&scratch, "2.1.337", 1);
-    let err = run_probe(&scratch, bin.as_os_str()).expect_err("an unmeasurable claim");
+    let err = match run_probe(&scratch, bin.as_os_str()) {
+        Err(err) => err,
+        Ok(measured) => {
+            panic!("a control with one built-in rule must not be measured, got {measured}")
+        }
+    };
     assert!(err.starts_with("not run: the control failed"), "{err}");
 }
 
@@ -107,8 +115,12 @@ fn the_claim_writes_its_settings_under_the_scratch_home_only() {
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_claude(&scratch, "2.1.337", 16);
     run_probe(&scratch, bin.as_os_str()).expect("a measured result");
-    let written = fs::read_to_string(scratch.home().join(".claude/settings.json"))
-        .expect("the claim wrote the user settings file in the scratch home");
+    let settings = scratch.home().join(".claude/settings.json");
+    assert!(
+        settings.is_file(),
+        "the claim wrote no user settings file in the scratch home"
+    );
+    let written = fs::read_to_string(&settings).expect("the settings file is readable");
     assert!(written.contains("only-this"), "{written}");
     assert!(!written.contains("$defaults"), "{written}");
 }
@@ -135,6 +147,13 @@ fn the_unmeasured_kinds_stay_distinct_for_this_probe() {
     // A control failure is Broken, never NeedsCredentials or NeedsNetwork.
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_claude(&scratch, "2.1.337", 1);
-    let err = probe(&scratch, today(), Some(bin.as_os_str())).expect_err("unmeasured");
+    let err = match probe_on(Network::NotDenied, &scratch, today(), Some(bin.as_os_str())) {
+        Err(err) => err,
+        Ok(fragment) => panic!(
+            "a failed control must be unmeasured, got {}",
+            fragment.render()
+        ),
+    };
     assert!(matches!(err.kind(), Unmeasured::Broken(_)), "{err}");
+    assert!(err.reason().starts_with("the control failed"), "{err}");
 }

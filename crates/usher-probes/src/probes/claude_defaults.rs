@@ -11,8 +11,9 @@ use std::ffi::OsStr;
 use usher_testkit::ScratchHome;
 
 use crate::{
-    fragment::{Date, Fragment},
-    run::{NotRun, Spec, run},
+    fragment::{Date, Fragment, Network},
+    network::host_state,
+    run::{NotRun, Spec, run_with_host_state},
 };
 
 /// The allow rules in the JSON a `claude auto-mode` command prints.
@@ -21,8 +22,20 @@ pub fn allow_rules(_json: &str) -> Result<Vec<String>, String> {
 }
 
 /// Runs the probe under `scratch`, looking for `claude` on `search_path`
-/// (or `PATH` when `None`).
+/// (or `PATH` when `None`), on the host's own network state.
 pub fn probe(
+    scratch: &ScratchHome,
+    today: Date,
+    search_path: Option<&OsStr>,
+) -> Result<Fragment, NotRun> {
+    probe_on(host_state(), scratch, today, search_path)
+}
+
+/// As [`probe`], on a host taken to deny the network or not. A test of the
+/// probe starts a fake `claude` on `Network::NotDenied`, so no start nests a
+/// sandbox.
+pub fn probe_on(
+    host: Network,
     scratch: &ScratchHome,
     today: Date,
     search_path: Option<&OsStr>,
@@ -31,7 +44,8 @@ pub fn probe(
     if let Some(path) = search_path {
         spec = spec.search_path(path);
     }
-    run(
+    run_with_host_state(
+        host,
         &spec,
         scratch,
         today,
