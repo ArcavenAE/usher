@@ -11,6 +11,7 @@ mod egress;
 mod environment;
 mod listing;
 mod map;
+mod profile;
 mod tools;
 mod version;
 
@@ -30,6 +31,7 @@ pub use map::{
     NotObserved, ReadingMethod, ReadingStatus, SettingReading, SettingsMap, SettingsMapper,
     SkippedLayer,
 };
+pub use profile::{PROFILE_VERSION, render_behavioral_profile};
 pub use tools::{
     BrewPaths, Hint, HintKind, InstallState, Installer, InstallerPaths, Reading, Recorded, ToolRow,
     ToolSpec, Verdict, allowed_invocations, command_text, join_versions, never_call, no_update_env,
