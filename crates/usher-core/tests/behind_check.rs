@@ -843,3 +843,36 @@ fn a_stale_cache_that_lists_the_tool_as_outdated_reads_unknown_never_behind_or_c
     );
     assert!(row.error.is_none());
 }
+
+#[test]
+fn a_brew_failure_is_an_error_row_whatever_the_cache_age() {
+    // Director ruling 01M99BH4Q1Q47CF9GZFFZTPFR1: a brew run that exits nonzero, or
+    // prints something that is not the v2 shape, is an error row at any cache age. The
+    // freshness rule applies only after brew has succeeded.
+    let stale = FakeCache::aged(BOUND * 10);
+    let failures = [
+        ("a nonzero exit", FakeRunner::new(exited(1, ""), Vec::new())),
+        (
+            "output that is not JSON",
+            FakeRunner::brew_printing("Error: something went wrong"),
+        ),
+        (
+            "JSON without a formulae list",
+            FakeRunner::brew_printing("{}"),
+        ),
+    ];
+    for (what, runner) in failures {
+        let row = brew_row(&runner, &stale);
+        assert_eq!(
+            row.verdict,
+            Verdict::Error,
+            "{what} with a stale cache is an error row, not unknown; got {:?}",
+            row.verdict
+        );
+        let error = row.error.expect("an error row says what failed");
+        assert!(
+            error.contains("brew outdated --json=v2"),
+            "{what}: names the command: {error}"
+        );
+    }
+}
