@@ -34,6 +34,38 @@ const LIFTING: [&str; 5] = [
 /// connection, and it allows those lints at its crate root for the http client.
 const OTHER_BAN_EXCEPTIONS: [&str; 1] = ["usher-egress/src/lib.rs"];
 
+/// Production files, other than this crate's, that start a process, each with the reason.
+/// They are the named exceptions to "usher-runner is the only production spawner", and the
+/// only production files that may carry an allow of the process ban. The PR body lists them.
+const SPAWN_SITES: [(&str, &str); 3] = [
+    (
+        "usher-probes/src/run.rs",
+        "runs a probe child in a scratch home; to move behind usher-runner later (tracked by an issue)",
+    ),
+    (
+        "usher-testkit/src/scratch.rs",
+        "test support: builds and runs the command a test starts under a scratch home",
+    ),
+    (
+        "usher-testkit/src/harness.rs",
+        "test support: asks a harness for its version in a scratch home",
+    ),
+];
+
+/// The process-start forms a spawn site names.
+const SPAWN_FORMS: [&str; 6] = [
+    "Command::new",
+    "process::Command",
+    ".spawn(",
+    ".output(",
+    "process::{",
+    ".exec(",
+];
+
+/// The only crate that may list `usher-testkit` under `[dependencies]`: its probes run
+/// the testkit's scratch home as part of the product build (named exception).
+const TESTKIT_RUNTIME_USER: &str = "usher-probes";
+
 /// The index just past the brace that closes the block opened at `open`. Braces inside
 /// string and character literals are skipped; raw strings are not recognised, so a raw
 /// string holding an unbalanced brace ends the block early or runs it to the end of the
@@ -175,7 +207,9 @@ fn no_production_source_outside_the_runner_allows_what_the_process_ban_forbids()
         );
     }
     for (name, text) in &sources {
-        if OTHER_BAN_EXCEPTIONS.contains(&name.as_str()) {
+        if OTHER_BAN_EXCEPTIONS.contains(&name.as_str())
+            || SPAWN_SITES.iter().any(|(site, _)| site == name)
+        {
             continue;
         }
         let found = lifting_attributes(&production_part(text));
@@ -201,6 +235,102 @@ fn the_one_listed_exception_still_holds_an_allow() {
             "{exception} no longer allows anything, so it should leave the exception list"
         );
     }
+}
+
+#[test]
+fn production_source_starts_a_process_only_at_the_named_spawn_sites() {
+    for (name, text) in production_sources() {
+        let production = production_part(&text);
+        let forms: Vec<&str> = SPAWN_FORMS
+            .iter()
+            .copied()
+            .filter(|form| production.contains(form))
+            .collect();
+        let listed = SPAWN_SITES.iter().any(|(site, _)| *site == name);
+        assert!(
+            listed || forms.is_empty(),
+            "{name} starts a process in production source ({forms:?}) and is not a named \
+             spawn site. Only usher-runner may spawn; add the site with its reason, or move it"
+        );
+    }
+}
+
+#[test]
+fn every_named_spawn_site_still_starts_a_process() {
+    let sources = production_sources();
+    for (site, reason) in SPAWN_SITES {
+        assert!(!reason.is_empty(), "{site} needs a reason");
+        let (_, text) = sources
+            .iter()
+            .find(|(name, _)| name == site)
+            .unwrap_or_else(|| panic!("the spawn site {site} is not a production file"));
+        let production = production_part(text);
+        assert!(
+            SPAWN_FORMS.iter().any(|form| production.contains(form)),
+            "{site} no longer starts a process, so it should leave the spawn-site list"
+        );
+    }
+}
+
+/// The crates whose `Cargo.toml` lists `usher-testkit` under `[dependencies]` or
+/// `[build-dependencies]`, as opposed to `[dev-dependencies]`.
+fn runtime_testkit_users() -> Vec<String> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut users = Vec::new();
+    for entry in fs::read_dir(&crates).expect("the crates directory") {
+        let dir = entry.expect("an entry").path();
+        let name = dir
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if name != "usher-testkit" && lists_testkit_outside_dev(&manifest) {
+            users.push(name);
+        }
+    }
+    users.sort();
+    users
+}
+
+fn lists_testkit_outside_dev(manifest: &str) -> bool {
+    let mut section = "";
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+        } else if line.starts_with("usher-testkit")
+            && (section == "[dependencies]" || section == "[build-dependencies]")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn usher_testkit_is_a_dev_dependency_everywhere_but_the_named_crate() {
+    assert_eq!(
+        runtime_testkit_users(),
+        [TESTKIT_RUNTIME_USER],
+        "usher-testkit is test support: it spawns under a scratch home, so a crate other \
+         than {TESTKIT_RUNTIME_USER} must list it under [dev-dependencies] only"
+    );
+}
+
+#[test]
+fn the_testkit_scan_tells_a_dev_dependency_from_a_runtime_one() {
+    assert!(lists_testkit_outside_dev(
+        "[dependencies]\nusher-testkit.workspace = true\n"
+    ));
+    assert!(lists_testkit_outside_dev(
+        "[build-dependencies]\nusher-testkit = { path = \"x\" }\n"
+    ));
+    assert!(!lists_testkit_outside_dev(
+        "[dependencies]\nusher-core.workspace = true\n[dev-dependencies]\nusher-testkit.workspace = true\n"
+    ));
 }
 
 // ---- the scan itself ----
