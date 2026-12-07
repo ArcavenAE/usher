@@ -14,7 +14,10 @@
 //! This is the Red Gate stub. It has the API the tests call and gives wrong answers on
 //! purpose, so each test fails on its assertion and not on a build error.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use crate::{Installer, Recorded, ToolRow, Verdict};
 
@@ -64,12 +67,27 @@ pub trait ApiCache {
     fn age(&self, path: &Path) -> Result<Duration, String>;
 }
 
-/// Where the check reads brew's API cache and how old it may be.
-///
-/// Both values are inputs: the tests take them as given. The ruled bound is 86400 seconds
-/// (director 01M98XQ9GY), brew's own default auto-update interval,
+/// How old brew's API cache may be and still count as fresh: 86400 seconds, director's
+/// ruling 01M98XQ9GY. It matches brew's default auto-update interval,
 /// `HOMEBREW_AUTO_UPDATE_SECS` (`Library/Homebrew/env_config.rb:115-129`, default at
 /// `:128`).
+pub const BREW_API_BOUND: Duration = Duration::from_secs(86_400);
+
+/// The brew API cache file, relative to `$(brew --cache)`, with the host's bottle tag
+/// standing in for `<tag>`: the path director accepted under I-1094.
+pub const BREW_API_CACHE_TEMPLATE: &str = "api/internal/packages.<tag>.jws.json";
+
+/// The brew API cache file for a cache directory and a bottle tag, following
+/// [`BREW_API_CACHE_TEMPLATE`].
+pub fn brew_api_cache_path(cache_dir: &Path, bottle_tag: &str) -> PathBuf {
+    let _ = bottle_tag;
+    cache_dir.to_path_buf()
+}
+
+/// Where the check reads brew's API cache and how old it may be.
+///
+/// [`BrewApi::standard`] builds the ruled source: the bound is [`BREW_API_BOUND`]. The
+/// fields stay public so a test can pass its own values.
 #[derive(Clone, Copy)]
 pub struct BrewApi<'a> {
     /// Reads the age of the cache file.
@@ -78,6 +96,17 @@ pub struct BrewApi<'a> {
     pub path: &'a Path,
     /// A cache younger than this is fresh; one this old or older is stale.
     pub bound: Duration,
+}
+
+impl<'a> BrewApi<'a> {
+    /// The ruled brew source: the given cache file, read against [`BREW_API_BOUND`].
+    pub fn standard(cache: &'a dyn ApiCache, path: &'a Path) -> Self {
+        Self {
+            cache,
+            path,
+            bound: Duration::ZERO,
+        }
+    }
 }
 
 /// The environment an installer's query carries.

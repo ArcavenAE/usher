@@ -11,15 +11,16 @@
 //! the command and its exit status.
 //!
 //! The runner and the cache are fakes held in memory: no test starts a process, reads a
-//! file or touches a network. The cache path and the freshness bound are inputs of the
-//! check, so the tests pass them in and the values stay open for a ruling.
+//! file or touches a network. The check takes the cache path and the freshness bound as
+//! inputs, so most tests pass their own; the ruled values are pinned by the tests of
+//! `brew_api_cache_path` and `BrewApi::standard`.
 
 use std::{cell::RefCell, path::Path, time::Duration};
 
 use usher_core::{
-    ApiCache, BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, BrewApi, CheckSwitch, HintKind, InstallState,
-    Installer, Reading, Recorded, RunOutput, Runner, ToolRow, Verdict, check_rows, command_text,
-    query_env, resolve_switch,
+    ApiCache, BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, BREW_API_BOUND, BREW_API_CACHE_TEMPLATE, BrewApi,
+    CheckSwitch, HintKind, InstallState, Installer, Reading, Recorded, RunOutput, Runner, ToolRow,
+    Verdict, brew_api_cache_path, check_rows, command_text, query_env, resolve_switch,
 };
 
 const NOT_RUN: &str = "version check not run";
@@ -474,7 +475,10 @@ fn a_mise_latest_that_exits_nonzero_reads_unknown_never_current() {
         why.contains("mise latest codex"),
         "names the command: {why}"
     );
-    assert!(why.contains('1'), "names the exit status: {why}");
+    assert!(
+        why.contains("exit status 1"),
+        "names the exit status: {why}"
+    );
     assert!(matches!(row.current, Reading::Unknown(_)));
     assert!(row.error.is_none());
 }
@@ -747,4 +751,95 @@ fn a_value_that_is_neither_on_nor_off_is_an_error_naming_the_value() {
 fn the_switch_has_a_named_config_key_and_environment_variable() {
     assert_eq!(BEHIND_CHECK_KEY, "tools.behind_check");
     assert_eq!(BEHIND_CHECK_ENV, "USHER_BEHIND_CHECK");
+}
+
+// The ruled brew source: the 86400 s bound and the cache path rule (director 01M98XQ9GY).
+
+#[test]
+fn the_standard_brew_source_uses_the_ruled_bound_of_86400_seconds() {
+    // Pinned against the literal, so a bound of seven days or zero fails, and against the
+    // exported constant, so the constant and the wiring cannot drift apart.
+    let cache = FakeCache::fresh();
+    let api = BrewApi::standard(&cache, Path::new(CACHE_PATH));
+    assert_eq!(
+        api.bound,
+        Duration::from_secs(86_400),
+        "the standard source carries the ruled bound"
+    );
+    assert_eq!(api.bound, BREW_API_BOUND);
+    assert_eq!(BREW_API_BOUND, Duration::from_secs(86_400));
+}
+
+#[test]
+fn the_standard_brew_source_reads_a_cache_just_under_the_bound_fresh_and_at_the_bound_stale() {
+    // The behavior of the ruled bound, end to end: the age values are literals, not the
+    // test's own BOUND, so the source must carry 86400 s itself.
+    let path = Path::new(CACHE_PATH);
+    let ages = [
+        (86_399, Verdict::Current),
+        (86_400, Verdict::Unknown(String::new())),
+    ];
+    for (secs, expected) in ages {
+        let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
+        let cache = FakeCache::aged(Duration::from_secs(secs));
+        let api = BrewApi::standard(&cache, path);
+        let rows = check_rows(
+            vec![(installed_row("sideshow", "1.2.0"), SIDESHOW)],
+            CheckSwitch::On,
+            &runner,
+            &api,
+        );
+        assert_eq!(rows.len(), 1);
+        let ok = matches!(
+            (&expected, &rows[0].verdict),
+            (Verdict::Current, Verdict::Current) | (Verdict::Unknown(_), Verdict::Unknown(_))
+        );
+        assert!(
+            ok,
+            "a cache {secs} s old under the standard source: wanted {expected:?}, got {:?}",
+            rows[0].verdict
+        );
+    }
+}
+
+#[test]
+fn the_brew_api_cache_path_follows_the_accepted_rule() {
+    assert_eq!(
+        BREW_API_CACHE_TEMPLATE,
+        "api/internal/packages.<tag>.jws.json"
+    );
+    assert_eq!(
+        brew_api_cache_path(Path::new("/cache"), "arm64_tahoe"),
+        Path::new("/cache/api/internal/packages.arm64_tahoe.jws.json"),
+        "the file sits under the brew cache, named for the bottle tag"
+    );
+    assert_eq!(
+        brew_api_cache_path(Path::new("/Users/p/Library/Caches/Homebrew"), "sonoma"),
+        Path::new("/Users/p/Library/Caches/Homebrew/api/internal/packages.sonoma.jws.json")
+    );
+}
+
+#[test]
+fn a_stale_cache_that_lists_the_tool_as_outdated_reads_unknown_never_behind_or_current() {
+    // epics.md:557: a stale cache reads unknown. The list is not trusted either way, so a
+    // listed tool is not behind, and the stale list does not make any tool current.
+    let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
+    let row = brew_row(&runner, &FakeCache::aged(BOUND));
+    match &row.verdict {
+        Verdict::Unknown(why) => assert!(
+            why.to_lowercase().contains("stale"),
+            "the reason names the stale cache: {why}"
+        ),
+        other => panic!("a stale cache that lists the tool must read unknown, got {other:?}"),
+    }
+    assert!(
+        matches!(row.current, Reading::Unknown(_)),
+        "no current version is reported from a stale list: {:?}",
+        row.current
+    );
+    assert!(
+        row.hint.is_none(),
+        "an unknown tool shows no update command"
+    );
+    assert!(row.error.is_none());
 }
