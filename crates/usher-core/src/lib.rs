@@ -7,6 +7,7 @@
 
 use std::{error::Error, fmt};
 
+mod behind;
 mod egress;
 mod environment;
 mod listing;
@@ -15,6 +16,10 @@ mod profile;
 mod tools;
 mod version;
 
+pub use behind::{
+    ApiCache, BEHIND_CHECK_ENV, BEHIND_CHECK_KEY, BREW_API_BOUND, BREW_API_CACHE_TEMPLATE, BrewApi,
+    CheckSwitch, RunOutput, Runner, brew_api_cache_path, check_rows, query_env, resolve_switch,
+};
 pub use egress::{
     ALL, Class, DELEGATED_INSTALLERS, DELEGATED_NOTE, DelegatedInstaller, Descriptor, Egress,
     Field, Method, PersonStartedOnly, Place, Policy, Port, Request, Response, Transport,
