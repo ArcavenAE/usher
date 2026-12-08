@@ -104,7 +104,17 @@ fn the_brew_entry_matches_exactly() {
 
 #[test]
 fn the_mise_entry_matches_its_fixed_prefix_plus_exactly_one_argument() {
-    for tool in ["go", "core:go", "node", "aqua:BurntSushi/ripgrep"] {
+    // A dash inside a name is not a leading dash: a rule that refused any argument
+    // holding a dash would turn away real tools such as `cargo-binstall`.
+    for tool in [
+        "go",
+        "core:go",
+        "node",
+        "aqua:BurntSushi/ripgrep",
+        "cargo-binstall",
+        "aqua:cargo-bins/cargo-binstall",
+        "a-",
+    ] {
         assert!(
             is_allowed(&["mise", "latest", tool]),
             "`mise latest {tool}` is the allowed query"
