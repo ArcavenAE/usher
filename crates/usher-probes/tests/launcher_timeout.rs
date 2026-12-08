@@ -4,6 +4,11 @@
 //! On a host loaded well past its core count, a sandboxed start can take longer
 //! than the bounds these tests use, and the test then fails as a timeout.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs its own helper process, never a usher command"
+)]
+
 mod common;
 
 use std::{
