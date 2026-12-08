@@ -128,7 +128,23 @@ fn the_mise_entry_matches_its_fixed_prefix_plus_exactly_one_argument() {
 
 #[test]
 fn the_one_mise_argument_cannot_be_an_option() {
-    for option in ["-h", "--help", "--version", "-q", "--raw"] {
+    // The rule is "starts with -", so the list holds real mise options and strings that
+    // are no mise option at all. A rule that refused only a known list would pass the
+    // first group and fail the second.
+    for option in [
+        "-h",
+        "--help",
+        "--version",
+        "-q",
+        "--raw",
+        "-go",
+        "--x",
+        "-",
+        "--",
+        "-1",
+        "-=",
+        "--=x",
+    ] {
         assert!(
             !is_allowed(&["mise", "latest", option]),
             "`mise latest {option}` would hand an option to mise, not a tool name"
@@ -182,6 +198,9 @@ fn a_refused_argv_is_not_spawned_and_the_error_names_it() {
         &["mise", "use", "go"],
         &["mise", "latest", "go", "node"],
         &["mise", "latest", "--help"],
+        &["mise", "latest", "-go"],
+        &["mise", "latest", "--x"],
+        &["mise", "latest", "-"],
     ] {
         let err = runner
             .run(argv, &[])
