@@ -121,7 +121,7 @@ fn an_ignored_test_outside_src_probes_fails_the_placement_check() {
         .expect("this crate reads");
     let unplaced: Vec<_> = real
         .iter()
-        .filter(|path| !is_real_binary_maintainer_test(path))
+        .filter(|path| !is_real_binary_maintainer_test(Path::new(env!("CARGO_MANIFEST_DIR")), path))
         .collect();
     assert!(
         unplaced.is_empty(),
@@ -130,17 +130,14 @@ fn an_ignored_test_outside_src_probes_fails_the_placement_check() {
 }
 
 /// The one class of ignored test allowed outside `src/probes`: a maintainer's
-/// run against a real external binary, in a file directly under `tests/` whose
-/// name ends in `_real.rs`. It lives in `tests/` because the process-start scan
-/// reads all of `src`, test modules included, and a maintainer test must build
-/// a scratch home to run the real binary. The scan wins over placement: it
-/// guards against sandbox bypasses, and placement is organizational.
-fn is_real_binary_maintainer_test(path: &Path) -> bool {
-    let in_tests_dir = path
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|dir| dir == "tests");
-    in_tests_dir
+/// run against a real external binary, in a file directly under the crate's own
+/// `tests/` directory whose name ends in exactly `_real.rs`. It lives in
+/// `tests/` because the process-start scan reads all of `src`, test modules
+/// included, and a maintainer test must build a scratch home to run the real
+/// binary. The scan wins over placement: it guards against sandbox bypasses,
+/// and placement is organizational.
+fn is_real_binary_maintainer_test(crate_dir: &Path, path: &Path) -> bool {
+    path.parent() == Some(crate_dir.join("tests").as_path())
         && path
             .file_name()
             .and_then(|name| name.to_str())
@@ -154,7 +151,7 @@ fn only_a_real_binary_maintainer_file_directly_under_tests_is_the_allowed_class(
         "/c/tests/codex_home_real.rs",
     ] {
         assert!(
-            is_real_binary_maintainer_test(Path::new(allowed)),
+            is_real_binary_maintainer_test(Path::new("/c"), Path::new(allowed)),
             "{allowed}"
         );
     }
@@ -165,9 +162,14 @@ fn only_a_real_binary_maintainer_file_directly_under_tests_is_the_allowed_class(
         "/c/tests/nested/claude_defaults_real.rs",
         "/c/src/claude_defaults_real.rs",
         "/c/src/lib.rs",
+        "/c/tests/a/tests/x_real.rs",
+        "/c/src/tests/x_real.rs",
+        "/c/tests/claude_defaults_real_x.rs",
+        "/c/tests/unreal.rs",
+        "/other/tests/claude_defaults_real.rs",
     ] {
         assert!(
-            !is_real_binary_maintainer_test(Path::new(refused)),
+            !is_real_binary_maintainer_test(Path::new("/c"), Path::new(refused)),
             "{refused}"
         );
     }
