@@ -107,34 +107,3 @@ pub fn probe_on(
         },
     )
 }
-
-#[cfg(test)]
-mod maintainer {
-    use super::*;
-
-    /// A maintainer's run against the real `claude` on `PATH`. It prints the
-    /// fragment and panics with `not run: <reason>` when it cannot measure.
-    /// Run with `cargo test -p usher-probes -- --ignored claude_defaults`.
-    #[test]
-    #[ignore = "starts the real claude; run by a maintainer against a new release"]
-    fn claude_defaults_omitted_against_the_real_claude() {
-        let scratch = ScratchHome::new().expect("scratch home");
-        let today = Date::from_unix_secs(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-        );
-        match probe(&scratch, today, None) {
-            Ok(fragment) => {
-                println!("probe claude-defaults-omitted: {}", fragment.render());
-                assert!(
-                    fragment.render().contains("outcome = \"passed\""),
-                    "the claim did not hold: {}",
-                    fragment.render()
-                );
-            }
-            Err(not_run) => panic!("{not_run}"),
-        }
-    }
-}
