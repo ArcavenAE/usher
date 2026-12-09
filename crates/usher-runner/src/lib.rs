@@ -27,6 +27,16 @@ use usher_core::{RunOutput, Runner, allowed_invocations};
 /// - `TMPDIR`: both tools write scratch files, and a scratch home redirects them.
 /// - `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`: mise reads its cache,
 ///   configuration and data from these when they are set.
+/// - `XDG_STATE_HOME`: the `tools` verb falls back to it for mise's state directory
+///   (`usher-core/src/tools.rs`, the `mise_state` lookup).
+/// - `HOMEBREW_REPOSITORY`, `HOMEBREW_PREFIX`: the `tools` verb finds brew from them
+///   (`tools.rs`, `brew_paths`), so the child must find the same brew.
+/// - `HOMEBREW_CACHE`: the brew cache directory the check reads (`tools.rs`, `brew_paths`).
+/// - `MISE_DATA_DIR`, `MISE_CACHE_DIR`, `MISE_STATE_DIR`: mise's data, cache and state
+///   directories the check reads (`tools.rs`, `mise_data`, `mise_cache`, `mise_state`).
+///
+/// These are the installer variables the `tools` verb reads (`INSTALLER_VARIABLES` in
+/// `usher-cli/src/lib.rs`), so the child looks where the check looks.
 pub const ENV_ALLOWLIST: &[&str] = &[
     "HOME",
     "PATH",
@@ -34,6 +44,13 @@ pub const ENV_ALLOWLIST: &[&str] = &[
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "HOMEBREW_REPOSITORY",
+    "HOMEBREW_PREFIX",
+    "HOMEBREW_CACHE",
+    "MISE_DATA_DIR",
+    "MISE_CACHE_DIR",
+    "MISE_STATE_DIR",
 ];
 
 /// Programs whose allowed invocation is the table entry and nothing more.

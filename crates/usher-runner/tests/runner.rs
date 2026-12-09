@@ -287,7 +287,14 @@ fn the_allowlist_is_the_named_set_and_names_no_credential() {
             "TMPDIR",
             "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME"
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "HOMEBREW_REPOSITORY",
+            "HOMEBREW_PREFIX",
+            "HOMEBREW_CACHE",
+            "MISE_DATA_DIR",
+            "MISE_CACHE_DIR",
+            "MISE_STATE_DIR"
         ],
         "a change to the allowlist is a change to this test, and to the PR's reasons"
     );
@@ -310,6 +317,13 @@ fn the_child_sees_a_cleared_environment_plus_the_allowlist_and_the_query_pairs()
     let mut parent = rig.parent_env();
     parent.extend([
         pair("XDG_CACHE_HOME", "/xdg/cache"),
+        pair("XDG_STATE_HOME", "/xdg/state"),
+        pair("HOMEBREW_REPOSITORY", "/brew/repo"),
+        pair("HOMEBREW_PREFIX", "/brew"),
+        pair("HOMEBREW_CACHE", "/brew/cache"),
+        pair("MISE_DATA_DIR", "/mise/data"),
+        pair("MISE_CACHE_DIR", "/mise/cache"),
+        pair("MISE_STATE_DIR", "/mise/state"),
         pair("GITHUB_TOKEN", "ghp_secret"),
         pair("AWS_SECRET_ACCESS_KEY", "aws_secret"),
         pair("HOMEBREW_GITHUB_API_TOKEN", "brew_secret"),
@@ -382,7 +396,10 @@ fn an_allowlisted_name_missing_from_the_parent_is_left_unset() {
         "the child has PATH: {}",
         out.stdout
     );
-    for name in ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+    for name in ENV_ALLOWLIST
+        .iter()
+        .filter(|name| !["HOME", "PATH", "TMPDIR"].contains(name))
+    {
         assert!(
             !out.stdout.contains(&format!("{name}=")),
             "`{name}` was not in the parent, so the child must not carry an empty copy: {}",
