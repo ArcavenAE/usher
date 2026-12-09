@@ -1,5 +1,10 @@
 //! Runs the built `usher` binary, as the I/O matrix of Story 1.1 describes.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::process::{Command, Output};
 
 fn usher(args: &[&str]) -> Output {

@@ -2,6 +2,11 @@
 //! not by running a program found on `PATH`. A child process runs with a planted `hostname`
 //! program first on its `PATH`; the host it reports must still be the system's name.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;

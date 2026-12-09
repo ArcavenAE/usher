@@ -9,6 +9,7 @@ members = [
     "crates/usher-knowledge",
     "crates/usher-probes",
     "crates/usher-profiles",
+    "crates/usher-runner",
     "crates/usher-store",
     "crates/usher-testkit",
 ]
