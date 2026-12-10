@@ -53,7 +53,7 @@ struct Flaw {
     wrong_key: bool,
     /// Names a project file other than the probe project's config.
     wrong_file: bool,
-    /// Writes the line to stdout, as a notification, and not to stderr.
+    /// Writes the full log line to stdout and nothing to stderr.
     on_stdout_only: bool,
     /// Logs the line in every run, whether or not the config holds a key.
     unconditional: bool,
@@ -97,10 +97,10 @@ fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
             "\x1b[2m2026-12-10T00:00:00.000000Z\x1b[0m \x1b[31m{level}\x1b[0m \x1b[2mcodex_app_server\x1b[0m\x1b[2m:\x1b[0m {text}"
         )
     };
+    // The full log line, on stdout only: a probe that reads stdout would
+    // report a pass here.
     let emit = if flaw.on_stdout_only {
-        format!(
-            "printf '%s\\n' \"{{\\\"method\\\":\\\"configWarning\\\",\\\"summary\\\":\\\"{text}\\\"}}\""
-        )
+        format!("printf '%s\\n' \"{line}\"")
     } else {
         format!("printf '%s\\n' \"{line}\" >&2")
     };
