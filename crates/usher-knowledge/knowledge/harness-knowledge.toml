@@ -6,7 +6,7 @@
 # usher's own statement: no adapter exists yet, so nothing is offered.
 
 schema_version = 6
-sequence = 5
+sequence = 6
 
 [[item]]
 id = "claude-code.config-dir-variable"
@@ -449,3 +449,38 @@ capabilities = []
 harness = "goose"
 versions = ">=0.0.0"
 capabilities = []
+
+# Stale-key behavior recorded by probes (story 1.13). Each item's reference is
+# the probe that verified it; the version range is what the entry claims.
+# The Claude desktop app is not probed: it has no command that can be started
+# and read without a window.
+
+[[item]]
+id = "codex.stale-approval-policy-untrusted"
+harness = "codex"
+layer = "fast"
+class = "hazards"
+versions = ">=0.149.0"
+summary = "An explicit approval_policy = \"untrusted\" fails: codex exits nonzero and reports on stderr that the value is no longer supported. Retired by PR 39630, merged 2026-08-20; first release 0.149.0 per the release notes rust-v0.149.0 (https://github.com/openai/codex/releases/tag/rust-v0.149.0), which list #39630 and are absent from the notes of rust-v0.148.0 (https://github.com/openai/codex/releases/tag/rust-v0.148.0). Verified by probe on 0.160.1."
+reference = { kind = "probe", locator = "crates/usher-probes/src/probes/codex_approval_policy.rs" }
+last_verified = 2026-12-10
+
+[[item]]
+id = "claude-code.stale-unknown-settings-key"
+harness = "claude-code"
+layer = "fast"
+class = "hazards"
+versions = "=2.1.341"
+summary = "claude doctor reports an invalid permission rule under \"Invalid settings\" and reports an unknown top-level settings key not at all: skip silently. Verified by probe on 2.1.341."
+reference = { kind = "probe", locator = "crates/usher-probes/src/probes/claude_unknown_key.rs" }
+last_verified = 2026-12-10
+
+[[item]]
+id = "goose.stale-unknown-config-key"
+harness = "goose"
+layer = "fast"
+class = "hazards"
+versions = "=1.59.1"
+summary = "goose info -v echoes an unknown config key in its configuration dump with no warning and exit 0: skip silently. Verified by probe on 1.59.1."
+reference = { kind = "probe", locator = "crates/usher-probes/src/probes/goose_unknown_key.rs" }
+last_verified = 2026-12-10
