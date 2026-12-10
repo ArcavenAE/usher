@@ -1,0 +1,173 @@
+//! Story 1.13, carry: each stale-key probe records its harness version and
+//! result in the knowledge item it verifies (epics.md, Story 1.13; FR-35). The
+//! embedded file holds one hazards item per probe: its reference is the probe
+//! itself, its versions cover the version the probe ran against, and its
+//! summary states the result. Public API only.
+
+use std::path::Path;
+
+use usher_knowledge::{Class, KnowledgeFile, ReferenceKind, Version};
+
+/// One probe entry: the harness, the version it ran against, a version it did
+/// not run against, the probe file, and words the summary must carry.
+struct Entry {
+    harness: &'static str,
+    probed: &'static str,
+    unprobed: &'static str,
+    probe_file: &'static str,
+    words: &'static [&'static str],
+}
+
+const ENTRIES: [Entry; 3] = [
+    Entry {
+        harness: "codex",
+        probed: "0.160.1",
+        unprobed: "0.100.0",
+        probe_file: "codex_approval_policy.rs",
+        words: &[
+            "fail",
+            "approval_policy = \"untrusted\"",
+            "39630",
+            "2026-08-20",
+        ],
+    },
+    Entry {
+        harness: "claude-code",
+        probed: "2.1.341",
+        unprobed: "1.0.0",
+        probe_file: "claude_unknown_key.rs",
+        words: &["skip silently", "unknown"],
+    },
+    Entry {
+        harness: "goose",
+        probed: "1.59.1",
+        unprobed: "0.1.0",
+        probe_file: "goose_unknown_key.rs",
+        words: &["skip silently", "unknown"],
+    },
+];
+
+fn version(text: &str) -> Version {
+    Version::parse(text).expect("a version")
+}
+
+/// The probe entries for `harness` at `installed`: hazards items whose
+/// reference is a probe.
+fn probe_items<'a>(
+    file: &'a KnowledgeFile,
+    harness: &'a str,
+    installed: &'a Version,
+) -> Vec<&'a usher_knowledge::Item> {
+    file.items_for(harness, installed)
+        .filter(|item| item.reference().kind() == ReferenceKind::Probe)
+        .collect()
+}
+
+#[test]
+fn each_stale_key_probe_has_one_hazards_item_for_the_version_it_ran_against() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    for entry in &ENTRIES {
+        let installed = version(entry.probed);
+        let items = probe_items(&file, entry.harness, &installed);
+        assert_eq!(
+            items.len(),
+            1,
+            "{} {}: want one probe item, found {:?}",
+            entry.harness,
+            entry.probed,
+            items.iter().map(|item| item.id()).collect::<Vec<_>>()
+        );
+        assert_eq!(items[0].class(), Class::Hazards, "{}", items[0].id());
+    }
+}
+
+#[test]
+fn the_reference_names_a_probe_file_that_exists() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for entry in &ENTRIES {
+        let installed = version(entry.probed);
+        let items = probe_items(&file, entry.harness, &installed);
+        let item = items
+            .first()
+            .unwrap_or_else(|| panic!("{}: no probe item to read a locator from", entry.harness));
+        let locator = item.reference().locator();
+        assert_eq!(
+            locator,
+            format!("crates/usher-probes/src/probes/{}", entry.probe_file),
+            "{}",
+            item.id()
+        );
+        assert!(root.join(locator).is_file(), "{locator} is not a file");
+    }
+}
+
+#[test]
+fn the_summary_states_the_result_the_probe_verified() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    for entry in &ENTRIES {
+        let installed = version(entry.probed);
+        let items = probe_items(&file, entry.harness, &installed);
+        let item = items
+            .first()
+            .unwrap_or_else(|| panic!("{}: no probe item to read a summary from", entry.harness));
+        for word in entry.words {
+            assert!(
+                item.summary().contains(word),
+                "{}: the summary lacks `{word}`: {}",
+                item.id(),
+                item.summary()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_item_is_dated_on_or_after_the_probe_run() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    for entry in &ENTRIES {
+        let installed = version(entry.probed);
+        let items = probe_items(&file, entry.harness, &installed);
+        let item = items
+            .first()
+            .unwrap_or_else(|| panic!("{}: no probe item to read a date from", entry.harness));
+        let verified = item.last_verified().to_string();
+        assert!(
+            verified.as_str() >= "2026-12-10",
+            "{}: last verified {verified} is before the probes ran",
+            item.id()
+        );
+    }
+}
+
+#[test]
+fn the_entry_does_not_claim_a_version_the_probe_did_not_run_against() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    for entry in &ENTRIES {
+        let probed = version(entry.probed);
+        assert_eq!(
+            probe_items(&file, entry.harness, &probed).len(),
+            1,
+            "{}: control, the probed version has its entry",
+            entry.harness
+        );
+        let other = version(entry.unprobed);
+        assert!(
+            probe_items(&file, entry.harness, &other).is_empty(),
+            "{} {}: a probe entry applies to a version it never ran against",
+            entry.harness,
+            entry.unprobed
+        );
+    }
+}
+
+#[test]
+fn a_content_change_raises_the_seed_sequence() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    assert_eq!(file.version().schema_version(), 6);
+    assert!(
+        file.version().sequence() >= 6,
+        "the new items raise the sequence from 5, found {}",
+        file.version().sequence()
+    );
+}
