@@ -129,7 +129,7 @@ fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
         "[ \"$trust\" = trusted ]"
     };
     let untrusted_leak = if flaw.untrusted_config_on_stderr {
-        "[ \"$trust\" = untrusted ] && echo 'developer: PROJCFG-MARK-4410' >&2"
+        "{ [ \"$trust\" = untrusted ] && echo 'developer: PROJCFG-MARK-4410' >&2; } || :"
     } else {
         ":"
     };
