@@ -137,7 +137,7 @@ fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
         ":"
     };
     let exit_code = if flaw.untrusted_run_exits_nonzero {
-        "[ \"$trust\" = untrusted ] && exit 3"
+        "{ [ \"$trust\" = untrusted ] && exit 3; } || :"
     } else {
         ":"
     };
@@ -420,5 +420,9 @@ fn a_claim_run_that_exits_nonzero_is_not_run_whatever_it_printed() {
     )
     .expect_err("a crashed codex's partial stdout is not a measurement");
     assert!(err.starts_with("not run:"), "{err}");
+    assert!(
+        !err.starts_with("not run: the control failed"),
+        "the control run exits 0; only the claim run may fail: {err}"
+    );
     assert!(err.contains("exited with"), "{err}");
 }
