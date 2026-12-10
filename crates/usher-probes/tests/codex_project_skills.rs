@@ -68,6 +68,9 @@ struct Flaw {
     /// Prints the project config on stderr for an untrusted project, as well
     /// as on stdout for a trusted one.
     untrusted_config_on_stderr: bool,
+    /// Prints everything the claim looks for, then exits nonzero, in the
+    /// untrusted run.
+    untrusted_run_exits_nonzero: bool,
 }
 
 /// A `codex` that answers `--version` and `debug prompt-input` the way codex
@@ -133,6 +136,11 @@ fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     } else {
         ":"
     };
+    let exit_code = if flaw.untrusted_run_exits_nonzero {
+        "[ \"$trust\" = untrusted ] && exit 3"
+    } else {
+        ":"
+    };
     let script = r#"#!/bin/sh
 case "$1 $2" in
   "--version "*) echo 'codex-cli 0.160.1' ;;
@@ -150,7 +158,8 @@ case "$1 $2" in
         if [ -f .codex/config.toml ] && @APPLIES@; then
           echo 'developer: PROJCFG-MARK-4410'@CFG_OUT@
         fi
-        @UNTRUSTED_LEAK@ ;;
+        @UNTRUSTED_LEAK@
+        @EXIT_CODE@ ;;
     esac ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
@@ -161,7 +170,8 @@ esac
     .replace("@AGENTS_SKILL@", &agents_skill)
     .replace("@APPLIES@", applies)
     .replace("@CFG_OUT@", cfg_out)
-    .replace("@UNTRUSTED_LEAK@", untrusted_leak);
+    .replace("@UNTRUSTED_LEAK@", untrusted_leak)
+    .replace("@EXIT_CODE@", exit_code);
     fs::write(&path, script).expect("script");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     bin
@@ -396,4 +406,19 @@ fn a_project_config_marker_on_stderr_of_the_untrusted_run_is_not_a_leak() {
         rendered,
         r#"{ version = "0.160.1", outcome = "passed", date = 2026-12-10, network = "not denied" }"#
     );
+}
+
+#[test]
+fn a_claim_run_that_exits_nonzero_is_not_run_whatever_it_printed() {
+    let scratch = linked();
+    let err = run_probe(
+        &scratch,
+        Flaw {
+            untrusted_run_exits_nonzero: true,
+            ..Flaw::default()
+        },
+    )
+    .expect_err("a crashed codex's partial stdout is not a measurement");
+    assert!(err.starts_with("not run:"), "{err}");
+    assert!(err.contains("exited with"), "{err}");
 }
