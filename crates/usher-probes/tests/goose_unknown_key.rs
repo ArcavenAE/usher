@@ -59,6 +59,11 @@ struct Flaw {
     never_echoes_known: bool,
     /// Prints the configuration dump on stderr, not stdout.
     dump_on_stderr_only: bool,
+    /// Prints an unrelated warning on stderr, naming no key, in the
+    /// unknown-key run only.
+    generic_warning_on_unknown_run: bool,
+    /// Prints the same unrelated line on stderr in both runs.
+    noise_on_both_runs: bool,
     /// Exits 1 for the known-keys file, with nothing else different.
     known_run_exits_nonzero: bool,
     /// Exits 1 for the unknown-key file, with nothing else different.
@@ -95,6 +100,16 @@ fn fake_goose(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     } else {
         ":"
     };
+    let generic = if flaw.generic_warning_on_unknown_run {
+        "echo 'warning: the config has unknown keys' >&2"
+    } else {
+        ":"
+    };
+    let noise = if flaw.noise_on_both_runs {
+        "echo 'note: telemetry is disabled' >&2"
+    } else {
+        ":"
+    };
     let exit = format!(
         "case \"$kind\" in known) {k} ;; unknown-key) {u} ;; esac",
         k = if flaw.known_run_exits_nonzero {
@@ -116,6 +131,7 @@ case "$1 $2" in
     kind=known
     grep -q 'zzz_unknown_key' "$f" 2>/dev/null && kind=unknown-key
     echo "$kind $(pwd -P)" >> "$HOME/runs.log"
+    @NOISE@
     echo 'goose Version:'
     echo '  Version:                  1.59.1'
     echo 'goose Configuration:'
@@ -126,6 +142,7 @@ case "$1 $2" in
     if [ "$kind" = unknown-key ]; then
       @UNKNOWN@
       @WARN@
+      @GENERIC@
     fi
     @EXIT@
     exit 0 ;;
@@ -135,6 +152,8 @@ esac
     .replace("@KNOWN@", &known)
     .replace("@UNKNOWN@", &unknown_echo)
     .replace("@WARN@", warn)
+    .replace("@GENERIC@", generic)
+    .replace("@NOISE@", noise)
     .replace("@EXIT@", &exit);
     fs::write(&path, script).expect("script");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -310,4 +329,23 @@ fn each_run_that_exits_nonzero_is_not_run_and_only_its_own_run_fails() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn a_generic_warning_on_stderr_in_the_claim_run_only_is_a_failed_result() {
+    let (scratch, rendered) = measured(Flaw {
+        generic_warning_on_unknown_run: true,
+        ..Flaw::default()
+    });
+    assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
+    assert_claim_ran(&scratch);
+}
+
+#[test]
+fn stderr_noise_that_both_runs_share_is_tolerated() {
+    let (_scratch, rendered) = measured(Flaw {
+        noise_on_both_runs: true,
+        ..Flaw::default()
+    });
+    assert_eq!(rendered, PASSED);
 }
