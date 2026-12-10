@@ -2,5 +2,6 @@
 //! process only through the launcher.
 
 pub mod claude_defaults;
+pub mod codex_approval_policy;
 pub mod codex_ignored_key;
 pub mod codex_project_skills;
