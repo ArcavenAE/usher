@@ -71,6 +71,7 @@ case "$1" in
     d="{fix}"
     cat "$d/$name.stdout"
     cat "$d/$name.stderr" >&2
+    echo "$name" >> "$HOME/runs.log"
     exit "$(cat "$d/$name.exit")" ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
@@ -103,35 +104,68 @@ fn goose_bin(scratch: &ScratchHome, claim_gets: &str) -> PathBuf {
     replay_fake(scratch, "goose", "1.59.1", "info", &pick)
 }
 
-fn claude(claim_gets: &str) -> String {
+/// The fixture names the fake served, in order, one per run.
+fn served(scratch: &ScratchHome) -> Vec<String> {
+    fs::read_to_string(scratch.home().join("runs.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn claude_runs(claim_gets: &str) -> (String, Vec<String>) {
     let scratch = linked();
     let bin = claude_bin(&scratch, claim_gets);
-    claude_unknown_key::probe_on(Network::NotDenied, &scratch, today(), Some(bin.as_os_str()))
-        .map(|fragment| fragment.render())
-        .unwrap_or_else(|err| err.to_string())
+    let rendered =
+        claude_unknown_key::probe_on(Network::NotDenied, &scratch, today(), Some(bin.as_os_str()))
+            .map(|fragment| fragment.render())
+            .unwrap_or_else(|err| err.to_string());
+    (rendered, served(&scratch))
+}
+
+fn goose_runs(claim_gets: &str) -> (String, Vec<String>) {
+    let scratch = linked();
+    let bin = goose_bin(&scratch, claim_gets);
+    let rendered =
+        goose_unknown_key::probe_on(Network::NotDenied, &scratch, today(), Some(bin.as_os_str()))
+            .map(|fragment| fragment.render())
+            .unwrap_or_else(|err| err.to_string());
+    (rendered, served(&scratch))
+}
+
+fn claude(claim_gets: &str) -> String {
+    claude_runs(claim_gets).0
 }
 
 fn goose(claim_gets: &str) -> String {
-    let scratch = linked();
-    let bin = goose_bin(&scratch, claim_gets);
-    goose_unknown_key::probe_on(Network::NotDenied, &scratch, today(), Some(bin.as_os_str()))
-        .map(|fragment| fragment.render())
-        .unwrap_or_else(|err| err.to_string())
+    goose_runs(claim_gets).0
 }
 
 #[test]
 fn the_recorded_claude_doctor_runs_read_as_passed() {
+    let (rendered, runs) = claude_runs("claude-unknown-key");
     assert_eq!(
-        claude("claude-unknown-key"),
+        rendered,
         r#"{ version = "2.1.341", outcome = "passed", date = 2026-12-10, network = "not denied" }"#
+    );
+    assert_eq!(
+        runs,
+        ["claude-valid", "claude-invalid-rule", "claude-unknown-key"],
+        "the two controls run first and the claim runs once"
     );
 }
 
 #[test]
 fn the_recorded_goose_info_runs_read_as_passed() {
+    let (rendered, runs) = goose_runs("goose-unknown-key");
     assert_eq!(
-        goose("goose-unknown-key"),
+        rendered,
         r#"{ version = "1.59.1", outcome = "passed", date = 2026-12-10, network = "not denied" }"#
+    );
+    assert_eq!(
+        runs,
+        ["goose-known", "goose-unknown-key"],
+        "the control runs first and the claim runs once"
     );
 }
 

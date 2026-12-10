@@ -57,6 +57,9 @@ struct Flaw {
     /// Prints the Invalid settings header for the invalid rule but no
     /// "was skipped" line.
     section_without_skipped_line: bool,
+    /// Prints the invalid-rule report with the header and the skipped line
+    /// wrapped in ANSI color codes.
+    section_in_color: bool,
     /// Prints the unknown key on stdout, outside any Invalid settings section.
     key_on_stdout_without_section: bool,
     /// Reports a problem for the valid file.
@@ -98,6 +101,8 @@ fn fake_claude(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     };
     let invalid_branch = if flaw.never_warns {
         ":".to_string()
+    } else if flaw.section_in_color {
+        "printf '\\033[1mInvalid settings\\033[0m\\n- \\033[33mInvalid permission rule \"Bash((\" was skipped\\033[0m\\n'".to_string()
     } else if flaw.section_without_skipped_line {
         "echo 'Invalid settings'".to_string()
     } else {
@@ -359,4 +364,13 @@ fn the_key_on_stdout_outside_a_section_is_a_failed_result() {
     });
     assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
     assert_claim_ran(&scratch);
+}
+
+#[test]
+fn a_report_wrapped_in_color_codes_still_reads_as_passed() {
+    let (_scratch, rendered) = measured(Flaw {
+        section_in_color: true,
+        ..Flaw::default()
+    });
+    assert_eq!(rendered, PASSED);
 }
