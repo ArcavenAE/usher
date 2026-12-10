@@ -461,7 +461,7 @@ harness = "codex"
 layer = "fast"
 class = "hazards"
 versions = ">=0.149.0"
-summary = "An explicit approval_policy = \"untrusted\" fails: codex exits 1 with \"approval_policy = \\\"untrusted\\\" is no longer supported; remove this setting\". Retired by PR 39630, merged 2026-08-20; first release 0.149.0 per the release notes rust-v0.149.0 (https://github.com/openai/codex/releases/tag/rust-v0.149.0), which list #39630 and are absent from the notes of rust-v0.148.0 (https://github.com/openai/codex/releases/tag/rust-v0.148.0). Verified by probe on 0.160.1."
+summary = "An explicit approval_policy = \"untrusted\" fails: codex exits nonzero and reports on stderr that the value is no longer supported. Retired by PR 39630, merged 2026-08-20; first release 0.149.0 per the release notes rust-v0.149.0 (https://github.com/openai/codex/releases/tag/rust-v0.149.0), which list #39630 and are absent from the notes of rust-v0.148.0 (https://github.com/openai/codex/releases/tag/rust-v0.148.0). Verified by probe on 0.160.1."
 reference = { kind = "probe", locator = "crates/usher-probes/src/probes/codex_approval_policy.rs" }
 last_verified = 2026-12-10
 
