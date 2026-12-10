@@ -8,42 +8,55 @@ use std::path::Path;
 
 use usher_knowledge::{Class, KnowledgeFile, ReferenceKind, Version};
 
-/// One probe entry: the harness, the version it ran against, a version it did
-/// not run against, the probe file, and words the summary must carry.
+/// One probe entry: the harness, the versions the entry applies to, versions it
+/// must not apply to, the probe file, and exact phrases the summary must carry.
 struct Entry {
     harness: &'static str,
-    probed: &'static str,
-    unprobed: &'static str,
+    applies: &'static [&'static str],
+    not_applies: &'static [&'static str],
     probe_file: &'static str,
-    words: &'static [&'static str],
+    phrases: &'static [&'static str],
 }
 
 const ENTRIES: [Entry; 3] = [
     Entry {
         harness: "codex",
-        probed: "0.160.1",
-        unprobed: "0.100.0",
+        // First release 0.149.0 (rust-v0.149.0 notes list #39630); probed on 0.160.1.
+        applies: &["0.149.0", "0.160.1"],
+        not_applies: &["0.148.0", "0.100.0"],
         probe_file: "codex_approval_policy.rs",
-        words: &[
-            "fail",
-            "approval_policy = \"untrusted\"",
-            "39630",
+        phrases: &[
+            "approval_policy = \"untrusted\" fails",
+            "PR 39630",
             "2026-08-20",
+            "first release 0.149.0",
+            "release notes rust-v0.149.0",
+            "https://github.com/openai/codex/releases/tag/rust-v0.149.0",
+            "https://github.com/openai/codex/releases/tag/rust-v0.148.0",
+            "Verified by probe on 0.160.1",
         ],
     },
     Entry {
         harness: "claude-code",
-        probed: "2.1.341",
-        unprobed: "1.0.0",
+        applies: &["2.1.341"],
+        not_applies: &["99.0.0", "1.0.0"],
         probe_file: "claude_unknown_key.rs",
-        words: &["skip silently", "unknown"],
+        phrases: &[
+            "skip silently",
+            "unknown top-level settings key",
+            "Verified by probe on 2.1.341",
+        ],
     },
     Entry {
         harness: "goose",
-        probed: "1.59.1",
-        unprobed: "0.1.0",
+        applies: &["1.59.1"],
+        not_applies: &["99.0.0", "0.1.0"],
         probe_file: "goose_unknown_key.rs",
-        words: &["skip silently", "unknown"],
+        phrases: &[
+            "skip silently",
+            "unknown config key",
+            "Verified by probe on 1.59.1",
+        ],
     },
 ];
 
@@ -67,17 +80,18 @@ fn probe_items<'a>(
 fn each_stale_key_probe_has_one_hazards_item_for_the_version_it_ran_against() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let installed = version(entry.probed);
-        let items = probe_items(&file, entry.harness, &installed);
-        assert_eq!(
-            items.len(),
-            1,
-            "{} {}: want one probe item, found {:?}",
-            entry.harness,
-            entry.probed,
-            items.iter().map(|item| item.id()).collect::<Vec<_>>()
-        );
-        assert_eq!(items[0].class(), Class::Hazards, "{}", items[0].id());
+        for text in entry.applies {
+            let installed = version(text);
+            let items = probe_items(&file, entry.harness, &installed);
+            assert_eq!(
+                items.len(),
+                1,
+                "{} {text}: want one probe item, found {:?}",
+                entry.harness,
+                items.iter().map(|item| item.id()).collect::<Vec<_>>()
+            );
+            assert_eq!(items[0].class(), Class::Hazards, "{}", items[0].id());
+        }
     }
 }
 
@@ -86,7 +100,7 @@ fn the_reference_names_a_probe_file_that_exists() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for entry in &ENTRIES {
-        let installed = version(entry.probed);
+        let installed = version(entry.applies[0]);
         let items = probe_items(&file, entry.harness, &installed);
         let item = items
             .first()
@@ -106,15 +120,15 @@ fn the_reference_names_a_probe_file_that_exists() {
 fn the_summary_states_the_result_the_probe_verified() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let installed = version(entry.probed);
+        let installed = version(entry.applies[0]);
         let items = probe_items(&file, entry.harness, &installed);
         let item = items
             .first()
             .unwrap_or_else(|| panic!("{}: no probe item to read a summary from", entry.harness));
-        for word in entry.words {
+        for phrase in entry.phrases {
             assert!(
-                item.summary().contains(word),
-                "{}: the summary lacks `{word}`: {}",
+                item.summary().contains(phrase),
+                "{}: the summary lacks `{phrase}`: {}",
                 item.id(),
                 item.summary()
             );
@@ -126,7 +140,7 @@ fn the_summary_states_the_result_the_probe_verified() {
 fn the_item_is_dated_on_or_after_the_probe_run() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let installed = version(entry.probed);
+        let installed = version(entry.applies[0]);
         let items = probe_items(&file, entry.harness, &installed);
         let item = items
             .first()
@@ -141,23 +155,24 @@ fn the_item_is_dated_on_or_after_the_probe_run() {
 }
 
 #[test]
-fn the_entry_does_not_claim_a_version_the_probe_did_not_run_against() {
+fn the_entry_applies_to_its_range_and_to_no_version_outside_it() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let probed = version(entry.probed);
-        assert_eq!(
-            probe_items(&file, entry.harness, &probed).len(),
-            1,
-            "{}: control, the probed version has its entry",
-            entry.harness
-        );
-        let other = version(entry.unprobed);
-        assert!(
-            probe_items(&file, entry.harness, &other).is_empty(),
-            "{} {}: a probe entry applies to a version it never ran against",
-            entry.harness,
-            entry.unprobed
-        );
+        for text in entry.applies {
+            assert_eq!(
+                probe_items(&file, entry.harness, &version(text)).len(),
+                1,
+                "{} {text}: control, a version in range has its entry",
+                entry.harness
+            );
+        }
+        for text in entry.not_applies {
+            assert!(
+                probe_items(&file, entry.harness, &version(text)).is_empty(),
+                "{} {text}: a probe entry applies to a version outside its range",
+                entry.harness
+            );
+        }
     }
 }
 
