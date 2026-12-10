@@ -1,0 +1,41 @@
+Claude Code doctor
+
+Running: native (2.1.341)
+Commit: 8712e1821380
+Platform: darwin-arm64
+Path: <REAL_HOME>/.local/share/claude/versions/2.1.341
+Config install method: unknown
+Search: OK (bundled)
+Auto-updates: enabled
+Auto-update channel: latest
+Last update attempt: none recorded
+Managed settings (remote): not fetched — no usable credentials for the settings fetch
+Organization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)
+
+API connectivity
+- API (api.anthropic.com) via HTTPS_PROXY: failed after 1 ms: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)
+- Sign-in (platform.claude.com) via HTTPS_PROXY: failed after 0 ms: ECONNREFUSED
+- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set
+  A proxy, firewall, VPN or security software between this machine and the host can cause these results. See https://code.claude.com/docs/en/network-config
+
+Remote Control
+Remote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.
+- Not signed in to claude.ai
+- claude.ai subscription auth not active
+- Sign-in is missing the user:profile scope
+- Organization not found
+- Remote Control availability could not be verified (no server response this session)
+
+5 warnings found
+- Native installation exists but ~/.local/bin is not in your PATH
+  Fix: Run: echo 'export PATH="$HOME/.local/bin:$PATH"' >> your shell config file then open a new terminal or run: source your shell config file
+- Running native installation but config install method is 'unknown'
+  Fix: Run claude install to update configuration
+- claude command at <SCRATCH>/home/.local/bin/claude missing or broken (<SCRATCH>/home/.local/bin does not exist)
+  Fix: Run claude install to repair the installation.
+- claude command at <SCRATCH>/home/.local/bin/claude missing or broken
+  Fix: Run claude install to repair the installation.
+- macOS Keychain is not writable. Console login will fail to save your API key.
+  Fix: Run: security unlock-keychain ~/Library/Keychains/login.keychain-db — if that doesn't fix it, your login keychain password may be out of sync with your account password: open Keychain Access, select the 'login' keychain, then Edit → Change Password for Keychain 'login'.
+
+For a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine.
