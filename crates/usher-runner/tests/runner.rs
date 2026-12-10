@@ -317,6 +317,8 @@ fn the_child_sees_a_cleared_environment_plus_the_allowlist_and_the_query_pairs()
     let mut parent = rig.parent_env();
     parent.extend([
         pair("XDG_CACHE_HOME", "/xdg/cache"),
+        pair("XDG_CONFIG_HOME", "/xdg/config"),
+        pair("XDG_DATA_HOME", "/xdg/data"),
         pair("XDG_STATE_HOME", "/xdg/state"),
         pair("HOMEBREW_REPOSITORY", "/brew/repo"),
         pair("HOMEBREW_PREFIX", "/brew"),
@@ -366,6 +368,17 @@ fn the_child_sees_a_cleared_environment_plus_the_allowlist_and_the_query_pairs()
         seen.iter().any(|(name, _)| name == "PATH"),
         "the child must keep PATH so it finds its own tools: {seen:?}"
     );
+    // `expected` is built from `ENV_ALLOWLIST`, so a name dropped from the list would drop out of
+    // both sides; each named variable is checked against the value the parent held.
+    for (name, value) in [
+        ("XDG_CONFIG_HOME", "/xdg/config"),
+        ("XDG_DATA_HOME", "/xdg/data"),
+    ] {
+        assert!(
+            seen.iter().any(|(n, v)| n == name && v == value),
+            "`{name}` set in the parent must reach the child as `{value}`: {seen:?}"
+        );
+    }
     for name in [
         "GITHUB_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
