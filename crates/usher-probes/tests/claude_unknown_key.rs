@@ -54,6 +54,11 @@ struct Flaw {
     names_unknown_on_stderr: bool,
     /// Never reports the invalid rule.
     never_warns: bool,
+    /// Prints the Invalid settings header for the invalid rule but no
+    /// "was skipped" line.
+    section_without_skipped_line: bool,
+    /// Prints the unknown key on stdout, outside any Invalid settings section.
+    key_on_stdout_without_section: bool,
     /// Reports a problem for the valid file.
     warns_on_valid: bool,
     /// Prints the invalid-rule report on stderr, not stdout.
@@ -84,6 +89,8 @@ fn fake_claude(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     };
     let unknown_report = if flaw.warns_on_unknown {
         report.replace("Bash((", "zzzUnknownKey")
+    } else if flaw.key_on_stdout_without_section {
+        "echo 'unrecognized setting zzzUnknownKey'".to_string()
     } else if flaw.names_unknown_on_stderr {
         "echo 'unknown setting zzzUnknownKey' >&2".to_string()
     } else {
@@ -91,6 +98,8 @@ fn fake_claude(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     };
     let invalid_branch = if flaw.never_warns {
         ":".to_string()
+    } else if flaw.section_without_skipped_line {
+        "echo 'Invalid settings'".to_string()
     } else {
         report_out
     };
@@ -123,8 +132,8 @@ case "$1" in
   doctor)
     f="$HOME/.claude/settings.json"
     kind=valid
-    grep -q 'Bash((' "$f" 2>/dev/null && kind=invalid-rule
     grep -q 'zzzUnknownKey' "$f" 2>/dev/null && kind=unknown-key
+    grep -q 'Bash((' "$f" 2>/dev/null && kind=invalid-rule
     echo "$kind $(pwd -P)" >> "$HOME/runs.log"
     echo 'Claude Code doctor'
     echo 'Running: native (2.1.341)'
@@ -186,13 +195,24 @@ fn assert_claim_ran(scratch: &ScratchHome) {
     );
 }
 
+/// The claim's settings file is the valid file plus the unknown key: it keeps
+/// the valid rule and holds no invalid one.
+fn assert_claim_file_is_valid_plus_the_key(scratch: &ScratchHome) {
+    let settings = fs::read_to_string(scratch.home().join(".claude/settings.json"))
+        .expect("the probe wrote a settings file");
+    assert!(settings.contains("zzzUnknownKey"), "{settings}");
+    assert!(settings.contains("Bash(git status)"), "{settings}");
+    assert!(!settings.contains("Bash(("), "{settings}");
+}
+
 const PASSED: &str =
     r#"{ version = "2.1.341", outcome = "passed", date = 2026-12-10, network = "not denied" }"#;
 
 #[test]
 fn a_silent_unknown_key_and_two_working_controls_pass_the_probe() {
-    let (_scratch, rendered) = measured(Flaw::default());
+    let (scratch, rendered) = measured(Flaw::default());
     assert_eq!(rendered, PASSED);
+    assert_claim_file_is_valid_plus_the_key(&scratch);
 }
 
 #[test]
@@ -315,4 +335,28 @@ fn each_run_that_exits_nonzero_is_not_run_and_only_its_own_run_fails() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn a_section_header_without_a_skipped_line_leaves_the_control_not_run() {
+    let scratch = linked();
+    let err = run_probe(
+        &scratch,
+        Flaw {
+            section_without_skipped_line: true,
+            ..Flaw::default()
+        },
+    )
+    .expect_err("a header alone does not show the rule was reported as skipped");
+    assert!(err.starts_with("not run: the control failed"), "{err}");
+}
+
+#[test]
+fn the_key_on_stdout_outside_a_section_is_a_failed_result() {
+    let (scratch, rendered) = measured(Flaw {
+        key_on_stdout_without_section: true,
+        ..Flaw::default()
+    });
+    assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
+    assert_claim_ran(&scratch);
 }
