@@ -12,6 +12,34 @@ use usher_probes::{
 };
 use usher_testkit::ScratchHome;
 
+/// A scratch home built under a symlinked base, so its literal path and its
+/// canonical path differ on every host, whatever the host's own tmp is. The
+/// inner home drops first; the outer one is kept alive for its lifetime.
+struct Linked {
+    inner: ScratchHome,
+    _outer: ScratchHome,
+}
+
+impl std::ops::Deref for Linked {
+    type Target = ScratchHome;
+    fn deref(&self) -> &ScratchHome {
+        &self.inner
+    }
+}
+
+fn linked() -> Linked {
+    let outer = ScratchHome::new().expect("outer scratch home");
+    let real = outer.root().join("real");
+    let link = outer.root().join("link");
+    fs::create_dir(&real).expect("real base");
+    std::os::unix::fs::symlink(&real, &link).expect("symlinked base");
+    let inner = ScratchHome::new_in(&link).expect("scratch home under the symlinked base");
+    Linked {
+        inner,
+        _outer: outer,
+    }
+}
+
 fn today() -> Date {
     Date::new(2026, 12, 10).expect("a real date")
 }
@@ -48,9 +76,10 @@ struct Flaw {
 /// state is the `trust_level` under the `[projects."<key>"]` table whose key
 /// is the canonical working directory (`pwd -P`), as codex 0.160.1 keys it
 /// (observed: a `/private/tmp/..` key trusts, the same path through the
-/// `/tmp` symlink does not). To pin the claim to the untrusted run, the fake
-/// lists project skills only when the project is untrusted. Each run in the
-/// project appends `<key> <trust>` to `$HOME/runs.log`.
+/// `/tmp` symlink does not). To pin the claim to the untrusted run, the
+/// default fake lists no project skills in the trusted control run: it lists
+/// them only when the project is untrusted. Each run in the project appends
+/// `<key> <trust>` to `$HOME/runs.log`.
 fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     let bin = scratch.root().join("bin");
     fs::create_dir_all(&bin).expect("bin dir");
@@ -189,8 +218,8 @@ fn run_probe(scratch: &ScratchHome, flaw: Flaw) -> Result<String, String> {
         .map_err(|err| err.to_string())
 }
 
-fn measured(flaw: Flaw) -> (ScratchHome, String) {
-    let scratch = ScratchHome::new().expect("scratch home");
+fn measured(flaw: Flaw) -> (Linked, String) {
+    let scratch = linked();
     let rendered = run_probe(&scratch, flaw).expect("a measured result");
     (scratch, rendered)
 }
@@ -283,7 +312,7 @@ fn a_missing_project_skill_folder_is_a_failed_result() {
 
 #[test]
 fn a_control_that_cannot_list_a_user_skill_is_not_run() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
@@ -297,7 +326,7 @@ fn a_control_that_cannot_list_a_user_skill_is_not_run() {
 
 #[test]
 fn a_control_that_cannot_show_a_trusted_project_config_is_not_run() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
@@ -311,7 +340,7 @@ fn a_control_that_cannot_show_a_trusted_project_config_is_not_run() {
 
 #[test]
 fn a_marker_printed_on_stderr_does_not_count() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
@@ -345,7 +374,7 @@ fn project_skills_printed_on_stderr_do_not_count() {
 
 #[test]
 fn a_project_config_shown_only_on_stderr_leaves_the_control_not_run() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
