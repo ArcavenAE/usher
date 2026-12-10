@@ -3,6 +3,11 @@
 //! appears nowhere. A child process runs the verb with and without the variable over one
 //! scratch home, and the parent compares what each printed and stored.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};

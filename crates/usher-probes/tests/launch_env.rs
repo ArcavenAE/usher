@@ -3,6 +3,11 @@
 //! never reach a harness. The parent's environment is set from outside, so a
 //! child test process runs the probe and prints what the launched process saw.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs a child of its own test binary, never a usher command"
+)]
+
 mod common;
 
 use std::process::{Command, Output};

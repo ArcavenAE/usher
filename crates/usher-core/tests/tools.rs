@@ -264,8 +264,28 @@ fn the_mise_no_update_environment_keeps_mise_offline() {
 }
 
 #[test]
-fn no_invocation_is_allowed_while_nothing_runs_an_installer() {
-    assert!(allowed_invocations().is_empty());
+fn only_the_two_version_queries_are_allowed() {
+    // Operator ruling I-1094 and director ruling 01M98X7109: the behind-check runs these
+    // and nothing else. The mise list is the fixed prefix, and the check appends the one
+    // tool name to ask about.
+    assert_eq!(
+        allowed_invocations(),
+        [
+            &["brew", "outdated", "--json=v2"][..],
+            &["mise", "latest"][..],
+        ]
+    );
+    for invocation in allowed_invocations() {
+        let installer = if invocation[0] == "brew" {
+            Installer::Brew
+        } else {
+            Installer::Mise
+        };
+        assert!(
+            !never_call(installer).contains(&invocation[1]),
+            "{invocation:?} is on the never-call list"
+        );
+    }
 }
 
 #[test]
