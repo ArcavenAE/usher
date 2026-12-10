@@ -31,61 +31,155 @@ struct Flaw {
     no_agents_skills: bool,
     /// Prints the user-level skill on stderr instead of stdout.
     control_on_stderr: bool,
+    /// Lists the project skills only in a run whose project is trusted.
+    skills_only_when_trusted: bool,
+    /// Prints the project skills on stderr instead of stdout.
+    project_skills_on_stderr: bool,
+    /// Prints the applied project config on stderr instead of stdout.
+    project_config_on_stderr: bool,
+    /// Prints the project config on stderr for an untrusted project, as well
+    /// as on stdout for a trusted one.
+    untrusted_config_on_stderr: bool,
 }
 
 /// A `codex` that answers `--version` and `debug prompt-input` the way codex
 /// 0.160.1 was observed to: user skills always, project skills from the
-/// working directory, project config only for a trusted project.
+/// working directory, project config only for a trusted project. The trust
+/// state is the `trust_level` under the `[projects."<key>"]` table whose key
+/// is the canonical working directory (`pwd -P`), as codex 0.160.1 keys it
+/// (observed: a `/private/tmp/..` key trusts, the same path through the
+/// `/tmp` symlink does not). To pin the claim to the untrusted run, the fake
+/// lists project skills only when the project is untrusted. Each run in the
+/// project appends `<key> <trust>` to `$HOME/runs.log`.
 fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     let bin = scratch.root().join("bin");
     fs::create_dir_all(&bin).expect("bin dir");
     let path = bin.join("codex");
+    let user_out = if flaw.control_on_stderr { " >&2" } else { "" };
+    let skill_out = if flaw.project_skills_on_stderr {
+        " >&2"
+    } else {
+        ""
+    };
+    let cfg_out = if flaw.project_config_on_stderr {
+        " >&2"
+    } else {
+        ""
+    };
     let user = if flaw.no_user_skill {
         String::new()
-    } else if flaw.control_on_stderr {
-        "[ -d \"$CODEX_HOME/skills/ctlskill\" ] && echo '- ctlskill: control skill marker CTL-7731' >&2".to_string()
     } else {
-        "[ -d \"$CODEX_HOME/skills/ctlskill\" ] && echo '- ctlskill: control skill marker CTL-7731'"
-            .to_string()
+        format!(
+            "[ -d \"$CODEX_HOME/skills/ctlskill\" ] && echo '- ctlskill: control skill marker CTL-7731'{user_out}"
+        )
     };
     let codex_skill = if flaw.no_codex_skills {
-        ""
+        String::new()
     } else {
-        "[ -f .codex/skills/projskill/SKILL.md ] && echo '- projskill: project skill marker PROJ-5521'"
+        format!(
+            "[ -f .codex/skills/projskill/SKILL.md ] && echo '- projskill: project skill marker PROJ-5521'{skill_out}"
+        )
     };
     let agents_skill = if flaw.no_agents_skills {
-        ""
+        String::new()
     } else {
-        "[ -f .agents/skills/agentskill/SKILL.md ] && echo '- agentskill: agents skill marker AGENT-9913'"
+        format!(
+            "[ -f .agents/skills/agentskill/SKILL.md ] && echo '- agentskill: agents skill marker AGENT-9913'{skill_out}"
+        )
+    };
+    let skills_when = if flaw.skills_only_when_trusted {
+        "trusted"
+    } else {
+        "untrusted"
     };
     let applies = if flaw.leaks_project_config {
         "true"
     } else if flaw.ignores_trust {
         "false"
     } else {
-        "grep -q 'trust_level = \"trusted\"' \"$CODEX_HOME/config.toml\" 2>/dev/null"
+        "[ \"$trust\" = trusted ]"
     };
-    let script = format!(
-        r#"#!/bin/sh
+    let untrusted_leak = if flaw.untrusted_config_on_stderr {
+        "[ \"$trust\" = untrusted ] && echo 'developer: PROJCFG-MARK-4410' >&2"
+    } else {
+        ":"
+    };
+    let script = r#"#!/bin/sh
 case "$1 $2" in
   "--version "*) echo 'codex-cli 0.160.1' ;;
   "debug prompt-input")
-    {user}
+    @USER@
     case "$(pwd -P)" in
       */proj)
-        {codex_skill}
-        {agents_skill}
-        if [ -f .codex/config.toml ] && {applies}; then
-          echo 'developer: PROJCFG-MARK-4410'
-        fi ;;
+        key="$(pwd -P)"
+        trust=$(awk -v k="[projects.\"$key\"]" '$0==k{t=1;next} /^\[/{t=0} t && /^trust_level/{gsub(/.*= *"|".*/,""); print; exit}' "$CODEX_HOME/config.toml" 2>/dev/null)
+        echo "$key $trust" >> "$HOME/runs.log"
+        if [ "$trust" = @SKILLS_WHEN@ ]; then
+          @CODEX_SKILL@
+          @AGENTS_SKILL@
+        fi
+        if [ -f .codex/config.toml ] && @APPLIES@; then
+          echo 'developer: PROJCFG-MARK-4410'@CFG_OUT@
+        fi
+        @UNTRUSTED_LEAK@ ;;
     esac ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 "#
-    );
+    .replace("@USER@", &user)
+    .replace("@SKILLS_WHEN@", skills_when)
+    .replace("@CODEX_SKILL@", &codex_skill)
+    .replace("@AGENTS_SKILL@", &agents_skill)
+    .replace("@APPLIES@", applies)
+    .replace("@CFG_OUT@", cfg_out)
+    .replace("@UNTRUSTED_LEAK@", untrusted_leak);
     fs::write(&path, script).expect("script");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     bin
+}
+
+/// The `trust_level` value under the `[projects."<key>"]` table, and nowhere
+/// else in the file.
+fn trust_level_under(config: &str, key: &str) -> Option<String> {
+    let header = format!("[projects.\"{key}\"]");
+    let mut in_table = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_table = line == header;
+        } else if in_table && let Some(rest) = line.strip_prefix("trust_level") {
+            let value = rest.trim_start().strip_prefix('=')?.trim();
+            return Some(value.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// The project directory as codex keys it: canonical, so `/private/tmp/..`
+/// where the scratch root is spelled `/tmp/..`.
+fn canonical_project(scratch: &ScratchHome) -> String {
+    fs::canonicalize(scratch.root().join("proj"))
+        .expect("the claim created the project directory")
+        .display()
+        .to_string()
+}
+
+/// A failed result counts only when the claim ran: it wrote the untrusted
+/// entry for the project and the project's skills.
+fn assert_claim_ran(scratch: &ScratchHome) {
+    let config = fs::read_to_string(scratch.codex_home().join("config.toml"))
+        .expect("the claim wrote a codex config");
+    assert_eq!(
+        trust_level_under(&config, &canonical_project(scratch)).as_deref(),
+        Some("untrusted"),
+        "{config}"
+    );
+    assert!(
+        scratch
+            .root()
+            .join("proj/.codex/skills/projskill/SKILL.md")
+            .is_file()
+    );
 }
 
 fn run_probe(scratch: &ScratchHome, flaw: Flaw) -> Result<String, String> {
@@ -113,15 +207,32 @@ fn project_skills_load_and_the_project_config_does_not_and_the_probe_passes() {
 #[test]
 fn the_claim_writes_an_explicit_untrusted_entry_for_the_project_path() {
     let (scratch, _) = measured(Flaw::default());
-    let project = scratch.root().join("proj");
     let config = fs::read_to_string(scratch.codex_home().join("config.toml"))
         .expect("the claim wrote a codex config");
-    assert!(
-        config.contains(&format!("[projects.\"{}\"]", project.display())),
-        "no entry for the project path: {config}"
+    let key = canonical_project(&scratch);
+    assert_eq!(
+        trust_level_under(&config, &key).as_deref(),
+        Some("untrusted"),
+        "no untrusted entry under the canonical project key: {config}"
     );
-    assert!(config.contains("trust_level = \"untrusted\""), "{config}");
     assert!(!config.contains("trust_level = \"trusted\""), "{config}");
+}
+
+#[test]
+fn the_control_trusts_and_the_claim_distrusts_the_same_canonical_project_key() {
+    let (scratch, _) = measured(Flaw::default());
+    let key = canonical_project(&scratch);
+    assert_ne!(
+        key,
+        scratch.root().join("proj").display().to_string(),
+        "control: the scratch root is spelled through a symlink on this host, so the keys differ"
+    );
+    let runs = fs::read_to_string(scratch.home().join("runs.log")).unwrap_or_default();
+    assert_eq!(
+        runs,
+        format!("{key} trusted\n{key} untrusted\n"),
+        "the control run is trusted and the claim run untrusted, for one key"
+    );
 }
 
 #[test]
@@ -149,10 +260,7 @@ fn a_codex_that_applies_the_config_of_an_untrusted_project_is_a_failed_result() 
         ..Flaw::default()
     });
     assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
-    assert!(
-        scratch.root().join("proj/.codex/config.toml").is_file(),
-        "a failure must come from a claim that wrote a project config to leak"
-    );
+    assert_claim_ran(&scratch);
 }
 
 #[test]
@@ -169,13 +277,7 @@ fn a_missing_project_skill_folder_is_a_failed_result() {
     ] {
         let (scratch, rendered) = measured(flaw);
         assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
-        assert!(
-            scratch
-                .root()
-                .join("proj/.agents/skills/agentskill/SKILL.md")
-                .is_file(),
-            "a failure must come from a claim that wrote its fixtures"
-        );
+        assert_claim_ran(&scratch);
     }
 }
 
@@ -219,4 +321,50 @@ fn a_marker_printed_on_stderr_does_not_count() {
     )
     .expect_err("the control reads stdout only");
     assert!(err.starts_with("not run: the control failed"), "{err}");
+}
+
+#[test]
+fn skills_read_from_the_trusted_control_run_do_not_pass_the_claim() {
+    let (scratch, rendered) = measured(Flaw {
+        skills_only_when_trusted: true,
+        ..Flaw::default()
+    });
+    assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
+    assert_claim_ran(&scratch);
+}
+
+#[test]
+fn project_skills_printed_on_stderr_do_not_count() {
+    let (scratch, rendered) = measured(Flaw {
+        project_skills_on_stderr: true,
+        ..Flaw::default()
+    });
+    assert!(rendered.contains(r#"outcome = "failed""#), "{rendered}");
+    assert_claim_ran(&scratch);
+}
+
+#[test]
+fn a_project_config_shown_only_on_stderr_leaves_the_control_not_run() {
+    let scratch = ScratchHome::new().expect("scratch home");
+    let err = run_probe(
+        &scratch,
+        Flaw {
+            project_config_on_stderr: true,
+            ..Flaw::default()
+        },
+    )
+    .expect_err("the control reads stdout only");
+    assert!(err.starts_with("not run: the control failed"), "{err}");
+}
+
+#[test]
+fn a_project_config_marker_on_stderr_of_the_untrusted_run_is_not_a_leak() {
+    let (_scratch, rendered) = measured(Flaw {
+        untrusted_config_on_stderr: true,
+        ..Flaw::default()
+    });
+    assert_eq!(
+        rendered,
+        r#"{ version = "0.160.1", outcome = "passed", date = 2026-12-10, network = "not denied" }"#
+    );
 }
