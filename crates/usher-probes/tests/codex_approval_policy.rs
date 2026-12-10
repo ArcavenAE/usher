@@ -12,6 +12,33 @@ use usher_probes::{
 };
 use usher_testkit::ScratchHome;
 
+/// A scratch home built under a symlinked base, so its literal path and its
+/// canonical path differ on every host. The inner home drops first.
+struct Linked {
+    inner: ScratchHome,
+    _outer: ScratchHome,
+}
+
+impl std::ops::Deref for Linked {
+    type Target = ScratchHome;
+    fn deref(&self) -> &ScratchHome {
+        &self.inner
+    }
+}
+
+fn linked() -> Linked {
+    let outer = ScratchHome::new().expect("outer scratch home");
+    let real = outer.root().join("real");
+    let link = outer.root().join("link");
+    fs::create_dir(&real).expect("real base");
+    std::os::unix::fs::symlink(&real, &link).expect("symlinked base");
+    let inner = ScratchHome::new_in(&link).expect("scratch home under the symlinked base");
+    Linked {
+        inner,
+        _outer: outer,
+    }
+}
+
 fn today() -> Date {
     Date::new(2026, 12, 10).expect("a real date")
 }
@@ -33,6 +60,8 @@ struct Flaw {
     complains_when_valid: bool,
     /// Prints the complaint without terminal color codes.
     plain: bool,
+    /// Exits 1 with no output for the valid value.
+    valid_run_exits_nonzero: bool,
 }
 
 /// A `codex` that answers `--version` and, for `debug prompt-input`, reads the
@@ -73,7 +102,9 @@ fn fake_codex(scratch: &ScratchHome, flaw: Flaw) -> PathBuf {
     } else {
         format!("{emit}; exit {code}")
     };
-    let valid = if flaw.complains_when_valid {
+    let valid = if flaw.valid_run_exits_nonzero {
+        "exit 1".to_string()
+    } else if flaw.complains_when_valid {
         format!("{emit}; exit 0")
     } else {
         "exit 0".to_string()
@@ -84,6 +115,7 @@ case "$1 $2" in
   "debug prompt-input")
     value=$(sed -n 's/^approval_policy *= *"\(.*\)"/\1/p' "$CODEX_HOME/config.toml" 2>/dev/null)
     echo "$value" >> "$HOME/runs.log"
+    pwd -P >> "$HOME/cwd.log"
     if @WHEN_BAD@; then
       @BAD@
     fi
@@ -106,8 +138,8 @@ fn run_probe(scratch: &ScratchHome, flaw: Flaw) -> Result<String, String> {
         .map_err(|err| err.to_string())
 }
 
-fn measured(flaw: Flaw) -> (ScratchHome, String) {
-    let scratch = ScratchHome::new().expect("scratch home");
+fn measured(flaw: Flaw) -> (Linked, String) {
+    let scratch = linked();
     let rendered = run_probe(&scratch, flaw).expect("a measured result");
     (scratch, rendered)
 }
@@ -201,7 +233,7 @@ fn a_complaint_on_stdout_only_does_not_count() {
 
 #[test]
 fn a_codex_that_rejects_a_valid_value_leaves_the_control_not_run() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
@@ -215,7 +247,7 @@ fn a_codex_that_rejects_a_valid_value_leaves_the_control_not_run() {
 
 #[test]
 fn a_codex_that_complains_about_a_valid_value_leaves_the_control_not_run() {
-    let scratch = ScratchHome::new().expect("scratch home");
+    let scratch = linked();
     let err = run_probe(
         &scratch,
         Flaw {
@@ -225,4 +257,35 @@ fn a_codex_that_complains_about_a_valid_value_leaves_the_control_not_run() {
     )
     .expect_err("a complaint that is always printed shows nothing");
     assert!(err.starts_with("not run: the control failed"), "{err}");
+}
+
+#[test]
+fn a_control_run_that_exits_nonzero_with_no_complaint_is_not_run() {
+    let scratch = linked();
+    let err = run_probe(
+        &scratch,
+        Flaw {
+            valid_run_exits_nonzero: true,
+            ..Flaw::default()
+        },
+    )
+    .expect_err("a control that fails without a word shows nothing");
+    assert!(err.starts_with("not run: the control failed"), "{err}");
+}
+
+#[test]
+fn both_runs_start_in_the_scratch_project_and_not_in_the_callers_directory() {
+    let (scratch, _) = measured(Flaw::default());
+    let literal = scratch.root().join("proj");
+    let canonical = fs::canonicalize(&literal)
+        .expect("the probe created the project directory")
+        .display()
+        .to_string();
+    assert_ne!(
+        canonical,
+        literal.display().to_string(),
+        "control: the scratch root is spelled through a symlink"
+    );
+    let cwds = fs::read_to_string(scratch.home().join("cwd.log")).unwrap_or_default();
+    assert_eq!(cwds, format!("{canonical}\n{canonical}\n"));
 }
