@@ -92,6 +92,20 @@ fn each_stale_key_probe_has_one_hazards_item_for_the_version_it_ran_against() {
             );
             assert_eq!(items[0].class(), Class::Hazards, "{}", items[0].id());
         }
+        let ids: Vec<String> = entry
+            .applies
+            .iter()
+            .map(|text| {
+                probe_items(&file, entry.harness, &version(text))[0]
+                    .id()
+                    .to_string()
+            })
+            .collect();
+        assert!(
+            ids.windows(2).all(|pair| pair[0] == pair[1]),
+            "{}: the in-range versions resolve to different items: {ids:?}",
+            entry.harness
+        );
     }
 }
 
@@ -100,19 +114,25 @@ fn the_reference_names_a_probe_file_that_exists() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for entry in &ENTRIES {
-        let installed = version(entry.applies[0]);
-        let items = probe_items(&file, entry.harness, &installed);
-        let item = items
-            .first()
-            .unwrap_or_else(|| panic!("{}: no probe item to read a locator from", entry.harness));
-        let locator = item.reference().locator();
-        assert_eq!(
-            locator,
-            format!("crates/usher-probes/src/probes/{}", entry.probe_file),
-            "{}",
-            item.id()
-        );
-        assert!(root.join(locator).is_file(), "{locator} is not a file");
+        for text in entry.applies {
+            let installed = version(text);
+            let items = probe_items(&file, entry.harness, &installed);
+            let item = items.first().unwrap_or_else(|| {
+                panic!(
+                    "{} {text}: no probe item to read a locator from",
+                    entry.harness
+                )
+            });
+            let locator = item.reference().locator();
+            assert_eq!(
+                locator,
+                format!("crates/usher-probes/src/probes/{}", entry.probe_file),
+                "{} {text}: {}",
+                entry.harness,
+                item.id()
+            );
+            assert!(root.join(locator).is_file(), "{locator} is not a file");
+        }
     }
 }
 
@@ -120,18 +140,23 @@ fn the_reference_names_a_probe_file_that_exists() {
 fn the_summary_states_the_result_the_probe_verified() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let installed = version(entry.applies[0]);
-        let items = probe_items(&file, entry.harness, &installed);
-        let item = items
-            .first()
-            .unwrap_or_else(|| panic!("{}: no probe item to read a summary from", entry.harness));
-        for phrase in entry.phrases {
-            assert!(
-                item.summary().contains(phrase),
-                "{}: the summary lacks `{phrase}`: {}",
-                item.id(),
-                item.summary()
-            );
+        for text in entry.applies {
+            let installed = version(text);
+            let items = probe_items(&file, entry.harness, &installed);
+            let item = items.first().unwrap_or_else(|| {
+                panic!(
+                    "{} {text}: no probe item to read a summary from",
+                    entry.harness
+                )
+            });
+            for phrase in entry.phrases {
+                assert!(
+                    item.summary().contains(phrase),
+                    "{} {text}: the summary lacks `{phrase}`: {}",
+                    item.id(),
+                    item.summary()
+                );
+            }
         }
     }
 }
@@ -140,17 +165,22 @@ fn the_summary_states_the_result_the_probe_verified() {
 fn the_item_is_dated_on_or_after_the_probe_run() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
     for entry in &ENTRIES {
-        let installed = version(entry.applies[0]);
-        let items = probe_items(&file, entry.harness, &installed);
-        let item = items
-            .first()
-            .unwrap_or_else(|| panic!("{}: no probe item to read a date from", entry.harness));
-        let verified = item.last_verified().to_string();
-        assert!(
-            verified.as_str() >= "2026-12-10",
-            "{}: last verified {verified} is before the probes ran",
-            item.id()
-        );
+        for text in entry.applies {
+            let installed = version(text);
+            let items = probe_items(&file, entry.harness, &installed);
+            let item = items.first().unwrap_or_else(|| {
+                panic!(
+                    "{} {text}: no probe item to read a date from",
+                    entry.harness
+                )
+            });
+            let verified = item.last_verified().to_string();
+            assert!(
+                verified.as_str() >= "2026-12-10",
+                "{} {text}: last verified {verified} is before the probes ran",
+                item.id()
+            );
+        }
     }
 }
 
