@@ -78,14 +78,17 @@ case "$1 ${2:-}" in
   "release list")
     # Returns the releases in $RELEASE_LIST, cut to the fields --json names, as
     # the real gh does, and passes them through --jq when one is given.
-    fields=""; expr=""; prev=""
+    fields=""; expr=""; prev=""; nodrafts=false
     for a in "$@"; do
       [[ "$prev" == --json ]] && fields="$a"
       [[ "$prev" == --jq ]] && expr="$a"
+      [[ "$a" == --exclude-drafts ]] && nodrafts=true
       prev="$a"
     done
     [[ -s "${RELEASE_LIST:-}" ]] || { [[ -n "$expr" ]] || echo '[]'; exit 0; }
-    cut="$(jq -c --arg f "$fields" 'map(with_entries(select(.key as $k | ($f | split(",") | index($k)) != null)))' "$RELEASE_LIST")"
+    # Newest first, as the real gh lists; --exclude-drafts hides drafts.
+    cut="$(jq -c --arg f "$fields" --argjson nd "$nodrafts" \
+      'sort_by(.createdAt) | reverse | map(select(($nd | not) or (.isDraft | not))) | map(with_entries(select(.key as $k | ($f | split(",") | index($k)) != null)))' "$RELEASE_LIST")"
     if [[ -n "$expr" ]]; then printf '%s\n' "$cut" | jq -r "$expr"; else printf '%s\n' "$cut"; fi
     ;;
   "release download")
@@ -125,6 +128,8 @@ failures=0
 #   none        an empty list
 #   rerun       the target is the oldest of 32 prereleases, 31 of them published
 #               and newer: a re-run of the publish job
+#   rerunpub    as rerun, but the target is already published (an earlier
+#               attempt published it before this re-run)
 #   drafts      the target and 3 stale drafts, newest, over 30 published
 #               prereleases: nothing published is beyond the 30
 #   faildelete  the target newest, 30 published prereleases, and two older ones
@@ -136,6 +141,9 @@ make_list() { # make_list <scenario>: writes $scratch/list.json
     none) return 0 ;;
     rerun)
       jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: true, createdAt: "2026-01-01T00:00:00Z"}]
+             + [range(1; 32) | {tagName: "alpha-new-\(.)", isPrerelease: true, isDraft: false, createdAt: "2026-02-\(10 + . | tostring)T00:00:00Z"}]' > "$list" ;;
+    rerunpub)
+      jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: false, createdAt: "2026-01-01T00:00:00Z"}]
              + [range(1; 32) | {tagName: "alpha-new-\(.)", isPrerelease: true, isDraft: false, createdAt: "2026-02-\(10 + . | tostring)T00:00:00Z"}]' > "$list" ;;
     drafts)
       jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: true, createdAt: "2026-06-01T00:00:00Z"}]
@@ -343,6 +351,13 @@ if [[ "$final" == published && "$(deleted alpha-test-tag)" -eq 0 ]]; then
   echo "ok   - a re-run with 30 or more newer prereleases leaves the target tag published"
 else
   echo "FAIL - a re-run with 30 or more newer prereleases leaves the target tag published (release ended $final; target deleted $(deleted alpha-test-tag) time(s))"
+  failures=$((failures + 1))
+fi
+run_chain none rerunpub
+if [[ "$final" == published && "$(deleted alpha-test-tag)" -eq 0 ]]; then
+  echo "ok   - a re-run whose target was already published leaves it published"
+else
+  echo "FAIL - a re-run whose target was already published leaves it published (release ended $final; target deleted $(deleted alpha-test-tag) time(s))"
   failures=$((failures + 1))
 fi
 run_chain none drafts
