@@ -37,7 +37,19 @@ tagfile="$RELEASE_STATE.tag"
 # must name it as the positional argument after the subcommand, and delete must carry --yes, as the real gh does, so an empty or wrong tag
 # fails and leaves the release as it was.
 reject() { printf 'REJECTED %s\n' "$*" >> "$GH_LOG"; echo "gh: $1" >&2; exit 1; }
-named() { [[ -s "$tagfile" && "${3:-}" == "$(cat "$tagfile")" ]]; }
+# A release that was deleted is no longer there to name.
+named() { [[ -s "$tagfile" && "${3:-}" == "$(cat "$tagfile")" && "$(cat "$RELEASE_STATE")" != absent ]]; }
+# The release list: $RELEASE_LIST holds a JSON array of releases, or is empty.
+listed() { [[ -s "${RELEASE_LIST:-}" ]] && jq -e --arg t "$1" 'any(.[]; .tagName == $t)' "$RELEASE_LIST" >/dev/null; }
+listed_set() { # listed_set <tag> <field> <json value>
+  [[ -s "${RELEASE_LIST:-}" ]] || return 0
+  jq --arg t "$1" --argjson v "$3" 'map(if .tagName == $t then .[$2] = $v else . end)' "$RELEASE_LIST" > "$RELEASE_LIST.new" && cat "$RELEASE_LIST.new" > "$RELEASE_LIST"
+}
+listed_drop() { # listed_drop <tag>
+  [[ -s "${RELEASE_LIST:-}" ]] || return 0
+  jq --arg t "$1" 'map(select(.tagName != $t))' "$RELEASE_LIST" > "$RELEASE_LIST.new" && cat "$RELEASE_LIST.new" > "$RELEASE_LIST"
+  printf '%s\n' "$1" >> "$RELEASE_LIST.deleted"
+}
 case "$1 ${2:-}" in
   "release create")
     printf '%s\n' "${3:-}" > "$tagfile"
@@ -50,12 +62,31 @@ case "$1 ${2:-}" in
     ;;
   "release edit")
     named "$@" || reject "release not found: $*"
-    if [[ " $* " == *" --draft=false "* ]]; then state published; fi
+    if [[ " $* " == *" --draft=false "* ]]; then
+      state published
+      listed_set "$3" isDraft false
+    fi
     ;;
   "release delete")
-    named "$@" || reject "release not found: $*"
+    # A delete names the release of this run or a release in the list.
+    if ! named "$@"; then listed "${3:-}" || reject "release not found: $*"; fi
     [[ " $* " == *" --yes "* || " $* " == *" -y "* ]] || reject "--yes required: $*"
-    state absent
+    [[ -n "${FAIL_DELETE:-}" && "${3:-}" == "$FAIL_DELETE" ]] && { echo "gh: delete failed" >&2; exit 1; }
+    listed_drop "${3:-}"
+    if named "$@"; then state absent; fi
+    ;;
+  "release list")
+    # Returns the releases in $RELEASE_LIST, cut to the fields --json names, as
+    # the real gh does, and passes them through --jq when one is given.
+    fields=""; expr=""; prev=""
+    for a in "$@"; do
+      [[ "$prev" == --json ]] && fields="$a"
+      [[ "$prev" == --jq ]] && expr="$a"
+      prev="$a"
+    done
+    [[ -s "${RELEASE_LIST:-}" ]] || { [[ -n "$expr" ]] || echo '[]'; exit 0; }
+    cut="$(jq -c --arg f "$fields" 'map(with_entries(select(.key as $k | ($f | split(",") | index($k)) != null)))' "$RELEASE_LIST")"
+    if [[ -n "$expr" ]]; then printf '%s\n' "$cut" | jq -r "$expr"; else printf '%s\n' "$cut"; fi
     ;;
   "release download")
     named "$@" || reject "release not found: $*"
@@ -89,6 +120,36 @@ done
 [[ "${#chain[@]}" -gt 0 ]] || { echo "no job needs build-release in $ci" >&2; exit 2; }
 
 failures=0
+# The release list the stand-in gh serves. The target is the tag of this run
+# (alpha-test-tag), a draft prerelease. Scenarios:
+#   none        an empty list
+#   rerun       the target is the oldest of 32 prereleases, 31 of them published
+#               and newer: a re-run of the publish job
+#   drafts      the target and 3 stale drafts, newest, over 30 published
+#               prereleases: nothing published is beyond the 30
+#   faildelete  the target newest, 30 published prereleases, and two older ones
+#               (alpha-old-1, alpha-old-2) to prune, the first of which fails
+make_list() { # make_list <scenario>: writes $scratch/list.json
+  local list="$scratch/list.json"
+  : > "$list"; : > "$list.deleted"
+  case "$1" in
+    none) return 0 ;;
+    rerun)
+      jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: true, createdAt: "2026-01-01T00:00:00Z"}]
+             + [range(1; 32) | {tagName: "alpha-new-\(.)", isPrerelease: true, isDraft: false, createdAt: "2026-02-\(10 + . | tostring)T00:00:00Z"}]' > "$list" ;;
+    drafts)
+      jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: true, createdAt: "2026-06-01T00:00:00Z"}]
+             + [range(1; 4) | {tagName: "alpha-draft-\(.)", isPrerelease: true, isDraft: true, createdAt: "2026-05-0\(. | tostring)T00:00:00Z"}]
+             + [range(1; 31) | {tagName: "alpha-pub-\(.)", isPrerelease: true, isDraft: false, createdAt: "2026-03-\(10 + . | tostring)T00:00:00Z"}]' > "$list" ;;
+    faildelete)
+      jq -n '[{tagName: "alpha-test-tag", isPrerelease: true, isDraft: true, createdAt: "2026-06-01T00:00:00Z"}]
+             + [range(1; 31) | {tagName: "alpha-pub-\(.)", isPrerelease: true, isDraft: false, createdAt: "2026-03-\(10 + . | tostring)T00:00:00Z"}]
+             + [{tagName: "alpha-old-1", isPrerelease: true, isDraft: false, createdAt: "2026-02-02T00:00:00Z"},
+                {tagName: "alpha-old-2", isPrerelease: true, isDraft: false, createdAt: "2026-02-01T00:00:00Z"}]' > "$list" ;;
+  esac
+}
+rm_list() { : > "$scratch/list.json"; : > "$scratch/list.json.deleted"; }
+
 # eval_if <expression> <results json> <any needed job failed 0|1>: prints 1 or 0.
 eval_if() {
   python3 -I -c '
@@ -109,8 +170,8 @@ print(1 if eval(e, {"__builtins__": {}}, {}) else 0)
 ' "$1" "$2" "$3"
 }
 
-run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlisted
-  local fail_at="$1" job needs ready n i step cond jobfail ok progress=1 rounds=0 f res key
+run_chain() { # run_chain <FAIL_AT> [scenario]; sets final (the release state), ran, unlisted
+  local fail_at="$1" scenario="${2:-none}" fail_delete="" job needs ready n i step cond jobfail ok progress=1 rounds=0 f res key
   ran=""; unlisted=""
   local tried=" "
   local results='{"build-release":"success","sign-and-notarize":"skipped"}'
@@ -120,6 +181,9 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
   : > "$scratch/state.tag"
   : > "$scratch/state.hist"
   : > "$scratch/gh.log"
+  rm_list
+  make_list "$scenario"
+  [[ "$scenario" == faildelete ]] && fail_delete="alpha-old-1"
   while [[ "$progress" -eq 1 && "$rounds" -lt 20 ]]; do
     progress=0
     rounds=$((rounds + 1))
@@ -175,6 +239,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
           yq -r ".jobs.\"$job\".steps[$i].run // \"\"" "$ci" | sed -e 's/\${{[^}]*outputs\.tag *}}/alpha-test-tag/g' -e 's/\${{[^}]*}}/x/g' > "$work/step.sh"
           if ! (cd "$work" && PATH="$scratch/bin:$PATH" GH_TOKEN=stub GH_LOG="$scratch/gh.log" \
                   RELEASE_STATE="$scratch/state" FAIL_AT="$fail_at" \
+                  RELEASE_LIST="$scratch/list.json" FAIL_DELETE="$fail_delete" \
                   bash --noprofile --norc -eo pipefail step.sh >/dev/null 2>&1); then
             jobfail=1
           fi
@@ -261,6 +326,46 @@ else
   failures=$((failures + 1))
 fi
 ci="$real_ci"
+
+# The prune of old prereleases, run against a release list. It keeps the newest
+# 30 published prereleases. It must never delete the release it is about to
+# publish, must not count drafts toward the 30, and one failed delete must not
+# stop the publish.
+deleted() { grep -c -x -- "$1" "$scratch/list.json.deleted" || true; }
+run_chain none rerun
+if grep -q '^release list' "$scratch/gh.log"; then
+  echo "ok   - the prune runs against the stand-in release list"
+else
+  echo "FAIL - the prune runs against the stand-in release list (no release list call)"
+  failures=$((failures + 1))
+fi
+if [[ "$final" == published && "$(deleted alpha-test-tag)" -eq 0 ]]; then
+  echo "ok   - a re-run with 30 or more newer prereleases leaves the target tag published"
+else
+  echo "FAIL - a re-run with 30 or more newer prereleases leaves the target tag published (release ended $final; target deleted $(deleted alpha-test-tag) time(s))"
+  failures=$((failures + 1))
+fi
+run_chain none drafts
+published_deleted="$(grep -c '^alpha-pub-' "$scratch/list.json.deleted" || true)"
+if [[ "$published_deleted" -eq 0 ]]; then
+  echo "ok   - drafts do not count toward the 30 published prereleases kept"
+else
+  echo "FAIL - drafts do not count toward the 30 published prereleases kept ($published_deleted of the 30 published prereleases were deleted)"
+  failures=$((failures + 1))
+fi
+run_chain none faildelete
+if [[ "$final" == published ]]; then
+  echo "ok   - one failed delete in the prune does not stop the publish"
+else
+  echo "FAIL - one failed delete in the prune does not stop the publish (release ended $final)"
+  failures=$((failures + 1))
+fi
+if [[ "$(deleted alpha-old-2)" -eq 1 ]]; then
+  echo "ok   - the prune goes on to the next old release after a failed delete"
+else
+  echo "FAIL - the prune goes on to the next old release after a failed delete (alpha-old-2 deleted $(deleted alpha-old-2) time(s))"
+  failures=$((failures + 1))
+fi
 
 run_chain none
 if [[ -z "$unlisted" ]]; then
