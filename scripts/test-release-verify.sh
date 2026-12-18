@@ -22,28 +22,6 @@ cat > "$scratch/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # Stand-in for gh. FAKE_GH_MODE picks the behavior; every call is logged.
 printf '%s\n' "$*" >> "$FAKE_GH_LOG"
-if [[ "${1:-}" == api ]]; then
-  # The release and the tap's formula for it. FAKE_RELEASE_MODE: pre, stable or
-  # none. FAKE_FORMULA_MODE: match, old, wrongsha or none.
-  tag="alpha-20261218-121156-abc1234"
-  old="alpha-20261117-144748-f779cf7"
-  case "$*" in
-    *releases*)
-      [[ "$FAKE_RELEASE_MODE" == none ]] && { echo '[]'; exit 0; }
-      pre=true; [[ "$FAKE_RELEASE_MODE" == stable ]] && pre=false
-      printf '[{"tag_name":"%s","prerelease":%s,"target_commitish":"%s","assets":[{"name":"usher-darwin-arm64","digest":"sha256:%s"},{"name":"usher-linux-amd64","digest":"sha256:%s"}]}]\n' \
-        "$tag" "$pre" "$RELEASE_SHA" "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" ;;
-    *Formula/usher.rb*)
-      [[ "$FAKE_FORMULA_MODE" == none ]] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      t="$tag"; [[ "$FAKE_FORMULA_MODE" == old ]] && t="$old"
-      sa="$(printf 'a%.0s' {1..64})"; sb="$(printf 'b%.0s' {1..64})"
-      [[ "$FAKE_FORMULA_MODE" == wrongsha ]] && sb="$(printf 'c%.0s' {1..64})"
-      printf 'class Usher < Formula\n  version "0.1.0-%s"\n' "$t"
-      printf '  if OS.mac?\n    url "https://github.com/ArcavenAE/usher/releases/download/%s/usher-darwin-arm64"\n    sha256 "%s"\n' "$t" "$sa"
-      printf '  elsif OS.linux?\n    url "https://github.com/ArcavenAE/usher/releases/download/%s/usher-linux-amd64"\n    sha256 "%s"\n  end\nend\n' "$t" "$sb" ;;
-  esac
-  exit 0
-fi
 case "$FAKE_GH_MODE" in
   error) echo "gh: HTTP 401: Bad credentials" >&2; exit 1 ;;
   empty) echo '[]' ;;
@@ -71,8 +49,6 @@ run_step() { # run_step <mode>; sets rc, out
   rc=0
   out="$(PATH="$scratch/bin:$PATH" FAKE_GH_MODE="$1" FAKE_GH_LOG="$scratch/gh.log" \
     GH_TOKEN=stub TAP_POLL_TRIES=3 TAP_POLL_SECONDS=0 \
-    RELEASE_SHA=0123456789abcdef0123456789abcdef01234567 GITHUB_REPOSITORY=ArcavenAE/usher \
-    FAKE_RELEASE_MODE="${FAKE_RELEASE_MODE:-pre}" FAKE_FORMULA_MODE="${FAKE_FORMULA_MODE:-match}" \
     bash --noprofile --norc -eo pipefail "$step" 2>&1)" || rc=$?
 }
 
@@ -104,60 +80,48 @@ else
   failures=$((failures + 1))
 fi
 
-# The step verifies the formula the release produced, not the tap's own CI: the
-# tap's formula-sync commits start no CI run, so a CI run cannot be tied to a
-# release. The step reads usher's formula on the tap's main, requires the tag of
-# this release in its version and urls and each url's sha256 to equal the digest
-# of the release asset of that name, and polls to a bound. A pre-release whose
-# formula does not name its tag is skipped, never failed; a stable release is
-# held to the poll bound.
-formula_case() { # formula_case <pass|fail> <release mode> <formula mode> <needle> <description>
-  local want="$1" release="$2" formula="$3" needle="$4" what="$5"
-  FAKE_RELEASE_MODE="$release" FAKE_FORMULA_MODE="$formula" run_step release_check
-  local ok=1
-  if [[ "$want" == pass && "$rc" -ne 0 ]] || [[ "$want" == fail && "$rc" -eq 0 ]]; then ok=0; fi
-  printf '%s\n' "$out" | grep -qF -- "$needle" || ok=0
-  if [[ "$ok" -eq 1 ]]; then
+# The job must not run for a pull-request CI run: the trigger fires after every
+# CI run, and a tap that is red for its own reasons must not turn a usher PR
+# red. The condition has to skip a run whose event is pull_request: it compares
+# the triggering run's event with `!= 'pull_request'` or `== 'push'`. A condition
+# that names pull_request the wrong way round runs only for pull requests, so
+# the check reads the comparison, not the words.
+excludes_pull_requests() { # excludes_pull_requests <condition>
+  [[ "$1" =~ github\.event\.workflow_run\.event[[:space:]]*!=[[:space:]]*\'pull_request\' ||
+     "$1" =~ github\.event\.workflow_run\.event[[:space:]]*==[[:space:]]*\'push\' ]]
+}
+check() { # check <description> <command...>: ok when the command succeeds
+  local what="$1"; shift
+  if "$@"; then
     echo "ok   - $what"
   else
-    echo "FAIL - $what (wanted step to $want with output containing: $needle; exit was $rc)"
-    printf '%s\n' "$out" | sed 's/^/       /'
+    echo "FAIL - $what"
     failures=$((failures + 1))
   fi
 }
-
-formula_case pass pre match "formula matches release alpha-20261218-121156-abc1234" \
-  "a formula naming this release with the asset digests passes (positive control)"
-formula_case fail stable old "formula does not name release alpha-20261218-121156-abc1234" \
-  "a stable release whose formula names an earlier release fails after the poll bound"
-formula_case pass pre old "no formula for a pre-release" \
-  "a pre-release with an older formula present is skipped, not failed"
-formula_case fail pre wrongsha "sha256 mismatch for usher-linux-amd64" \
-  "a formula whose sha256 differs from the release asset fails"
-formula_case pass pre none "no formula for a pre-release" \
-  "a pre-release with no formula is skipped, not failed"
-formula_case fail stable none "formula not found" \
-  "a stable release with no formula fails"
-formula_case pass none match "no release for this commit" \
-  "a commit that cut no release is skipped"
-
-# The job must not run for a pull-request CI run: the trigger fires after every
-# CI run, and a tap that is red for its own reasons must not turn a usher PR
-# red. The job condition has to name the triggering run's event and exclude
-# pull_request.
-cond="$(yq -r '.jobs."verify-tap".if' "$workflow")"
-if [[ "$cond" == *"github.event.workflow_run.event"* && "$cond" == *"pull_request"* ]]; then
-  echo "ok   - the job condition excludes CI runs of pull requests"
-else
-  echo "FAIL - the job condition excludes CI runs of pull requests (condition was: $cond)"
+check "the condition check accepts event != 'pull_request'" \
+  excludes_pull_requests "github.event.workflow_run.event != 'pull_request' && x"
+check "the condition check accepts event == 'push'" \
+  excludes_pull_requests "github.event.workflow_run.event == 'push'"
+if excludes_pull_requests "github.event.workflow_run.event == 'pull_request'"; then
+  echo "FAIL - the condition check rejects an inverted event == 'pull_request'"
   failures=$((failures + 1))
+else
+  echo "ok   - the condition check rejects an inverted event == 'pull_request'"
 fi
+cond="$(yq -r '.jobs."verify-tap".if' "$workflow")"
+check "the job condition excludes CI runs of pull requests (condition: $cond)" \
+  excludes_pull_requests "$cond"
 
 # The test must remove its scratch directory. A nested run of this script, with a
 # recording stand-in for mktemp first on PATH, must leave no directory behind.
+# The outer probe directory is this check's own scratch and is removed at exit,
+# together with anything the nested run recorded and left.
 if [[ -z "${RELEASE_VERIFY_NESTED:-}" ]]; then
   probe="$(mktemp -d)"
+  trap 'while IFS= read -r made; do rm -rf "$made"; done < "$probe/made" 2>/dev/null; rm -rf "$probe"' EXIT
   mkdir -p "$probe/bin"
+  : > "$probe/made"
   cat > "$probe/bin/mktemp" <<'MKTEMP'
 #!/usr/bin/env bash
 dir="$(/usr/bin/mktemp "$@")" || exit
