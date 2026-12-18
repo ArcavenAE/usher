@@ -45,10 +45,17 @@ metadata="$("$cargo_bin" metadata --no-deps --format-version 1)"
 while IFS= read -r package; do
   # kind is null for a normal dependency, "build" or "dev". A target-specific
   # table shows as its own entry with the same kind.
-  if hits="$(printf '%s\n' "$metadata" | jq -r --arg m "$package" '
+  # A jq error must fail the guard: tested in an `if` condition it would read as
+  # "no hit", so the call is made on its own and its status checked.
+  if ! hits="$(printf '%s\n' "$metadata" | jq -r --arg m "$package" '
       .packages[] | select(.name == $m) |
       ( .dependencies[] | select(.kind != "dev" and (.features | index("test-seam"))) | "dependency " + .name ),
-      ( .features | to_entries[] | select(.value | map(test("(^|/)test-seam$")) | any) | "feature " + .key )')" && [[ -n "$hits" ]]; then
+      ( .features | to_entries[] | select(.value | map(test("(^|/)test-seam$")) | any) | "feature " + .key )')"; then
+    echo "guard: jq failed reading the test-seam declarations of ${package}" >&2
+    status=1
+    continue
+  fi
+  if [[ -n "$hits" ]]; then
     echo "guard: ${package} declares test-seam outside [dev-dependencies]:" >&2
     printf '%s\n' "$hits" >&2
     status=1

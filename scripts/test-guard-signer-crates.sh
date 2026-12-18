@@ -177,3 +177,19 @@ mkdir -p "$scratch/ws/usher-testkit/src"
 } > "$scratch/ws/usher-testkit/Cargo.toml"
 workspace usher-testkit clean seamed
 expect fail "test-seam from usher-testkit's [dependencies] is named as outside [dev-dependencies]" "usher-testkit declares test-seam outside [dev-dependencies]"
+
+# A jq failure inside the guard must fail the guard, not read as "no hit". The
+# wrapper answers `metadata` with JSON that parses for the package-name read but
+# makes the test-seam scan's jq program error ("Cannot iterate over string"),
+# and hands every other subcommand to the real cargo.
+cat > "$scratch/jq-error-cargo" <<'WRAPPER'
+#!/usr/bin/env bash
+if [[ "$1" == metadata ]]; then
+  echo '{"packages":[{"name":"clean","dependencies":"not-a-list","features":{}}]}'
+else
+  exec cargo "$@"
+fi
+WRAPPER
+chmod +x "$scratch/jq-error-cargo"
+workspace usher-testkit clean
+GUARD_CARGO="$scratch/jq-error-cargo" expect fail "a jq error in the test-seam scan fails the guard" "jq failed"
