@@ -109,7 +109,8 @@ fi
 # release. The step reads usher's formula on the tap's main, requires the tag of
 # this release in its version and urls and each url's sha256 to equal the digest
 # of the release asset of that name, and polls to a bound. A pre-release whose
-# formula is absent is skipped.
+# formula does not name its tag is skipped, never failed; a stable release is
+# held to the poll bound.
 formula_case() { # formula_case <pass|fail> <release mode> <formula mode> <needle> <description>
   local want="$1" release="$2" formula="$3" needle="$4" what="$5"
   FAKE_RELEASE_MODE="$release" FAKE_FORMULA_MODE="$formula" run_step release_check
@@ -127,8 +128,10 @@ formula_case() { # formula_case <pass|fail> <release mode> <formula mode> <needl
 
 formula_case pass pre match "formula matches release alpha-20261218-121156-abc1234" \
   "a formula naming this release with the asset digests passes (positive control)"
-formula_case fail pre old "formula does not name release alpha-20261218-121156-abc1234" \
-  "an old formula that names an earlier release fails after the poll bound"
+formula_case fail stable old "formula does not name release alpha-20261218-121156-abc1234" \
+  "a stable release whose formula names an earlier release fails after the poll bound"
+formula_case pass pre old "no formula for a pre-release" \
+  "a pre-release with an older formula present is skipped, not failed"
 formula_case fail pre wrongsha "sha256 mismatch for usher-linux-amd64" \
   "a formula whose sha256 differs from the release asset fails"
 formula_case pass pre none "no formula for a pre-release" \
