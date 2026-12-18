@@ -25,6 +25,28 @@ else
   failures=$((failures + 1))
 fi
 
+# A workflow or job name that names a verification (Verify or Verification, in
+# either word order) over-claims once no check runs, unless the name says it
+# holds no check.
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  if [[ "$name" =~ [Vv]erif && ! "$name" =~ [Nn]o[[:space:]]+check ]]; then
+    echo "FAIL - the name \"$name\" names a verification and does not say it holds no check"
+    failures=$((failures + 1))
+  else
+    echo "ok   - the name \"$name\" does not claim a verification"
+  fi
+done < <(yq -r '.name, (.jobs[].name // "")' "$workflow")
+
+# One step prints the stub line that points at the ticket for the real check.
+stub_line="no release check yet; see aae-orc-ek8up"
+if yq -r '.jobs[].steps[].run // ""' "$workflow" | grep -qF -- "echo \"$stub_line\""; then
+  echo "ok   - a step prints \"$stub_line\""
+else
+  echo "FAIL - a step prints \"$stub_line\""
+  failures=$((failures + 1))
+fi
+
 # The job must not run for a pull-request CI run: the trigger fires after every
 # CI run, and a tap that is red for its own reasons must not turn a usher PR
 # red. The condition has to skip a run whose event is pull_request: it compares
