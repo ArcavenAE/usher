@@ -32,19 +32,32 @@ cat > "$scratch/bin/gh" <<'STUB'
 # none, attest or upload. Every call is logged.
 printf '%s\n' "$*" >> "$GH_LOG"
 state() { printf '%s\n' "$1" > "$RELEASE_STATE"; }
+tagfile="$RELEASE_STATE.tag"
+# The tag of the release, recorded on create. upload, edit and delete must name
+# it, and delete must carry --yes, as the real gh does, so an empty or wrong tag
+# fails and leaves the release as it was.
+named() { [[ -s "$tagfile" && " $* " == *" $(cat "$tagfile") "* ]]; }
 case "$1 ${2:-}" in
   "release create")
+    printf '%s\n' "${3:-}" > "$tagfile"
     if [[ " $* " == *" --draft "* ]]; then state draft; else state published; fi
     [[ "$FAIL_AT" == upload ]] && { echo "gh: upload failed" >&2; exit 1; }
     ;;
   "release upload")
+    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
     [[ "$FAIL_AT" == upload ]] && { echo "gh: upload failed" >&2; exit 1; }
     ;;
   "release edit")
+    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
     if [[ " $* " == *" --draft=false "* ]]; then state published; fi
     ;;
-  "release delete") state absent ;;
+  "release delete")
+    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
+    [[ " $* " == *" --yes "* || " $* " == *" -y "* ]] || { echo "gh: --yes required without a terminal" >&2; exit 1; }
+    state absent
+    ;;
   "release download")
+    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
     dir="."; prev=""
     for a in "$@"; do [[ "$prev" == --dir ]] && dir="$a"; prev="$a"; done
     mkdir -p "$dir"
@@ -87,6 +100,10 @@ e = e.replace("!cancelled()", "True").replace("always()", "True").replace("cance
 e = e.replace("failure()", str(anyfail)).replace("success()", str(not anyfail))
 e = e.replace("&&", " and ").replace("||", " or ")
 e = re.sub(r"!(?!=)", " not ", e)
+allowed = r"(\s|True|False|and|or|not|\(|\)|==|!=|\x27[A-Za-z0-9_-]*\x27|\"[^\"]*\")*"
+if not re.fullmatch(allowed, e):
+    print("refused")
+    sys.exit(0)
 print(1 if eval(e, {"__builtins__": {}}, {}) else 0)
 ' "$1" "$2" "$3"
 }
@@ -99,6 +116,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
   local work="$scratch/work.$fail_at"
   mkdir -p "$work"
   printf 'absent\n' > "$scratch/state"
+  : > "$scratch/state.tag"
   : > "$scratch/gh.log"
   while [[ "$progress" -eq 1 && "$rounds" -lt 20 ]]; do
     progress=0
@@ -121,7 +139,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
         [[ "$(printf '%s' "$results" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1],""))' "$n")" == failure ]] && anyfail=1
       done
       [[ "$cond" == "success() " ]] && { [[ "$ok" -eq 1 ]] && cond="True" || cond="False"; }
-      if [[ "$cond" == True ]]; then run=1; elif [[ "$cond" == False ]]; then run=0; else run="$(eval_if "$cond" "$results" "$anyfail")"; fi
+      if [[ "$cond" == True ]]; then run=1; elif [[ "$cond" == False ]]; then run=0; else run="$(eval_if "$cond" "$results" "$anyfail")"; [[ "$run" == 0 || "$run" == 1 ]] || { echo "refused expression in $job: $cond" >&2; exit 2; }; fi
       if [[ "$run" -ne 1 ]]; then
         results="$(printf '%s' "$results" | python3 -I -c 'import json,sys;d=json.load(sys.stdin);d[sys.argv[1]]="skipped";print(json.dumps(d))' "$job")"
         continue
@@ -139,7 +157,9 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
         if [[ "$cond" == "success() " ]]; then
           [[ "$jobfail" -eq 0 ]] || continue
         else
-          [[ "$(eval_if "$cond" "$results" "$jobfail")" -eq 1 ]] || continue
+          run="$(eval_if "$cond" "$results" "$jobfail")"
+          [[ "$run" == 0 || "$run" == 1 ]] || { echo "refused expression in $job step $i: $cond" >&2; exit 2; }
+          [[ "$run" -eq 1 ]] || continue
         fi
         step="$(yq -r ".jobs.\"$job\".steps[$i].uses // \"\"" "$ci")"
         if [[ "$step" == actions/attest@* ]]; then
@@ -180,6 +200,22 @@ expect_state() { # expect_state <FAIL_AT> <wanted: published | unpublished> <des
 expect_state none published "with every step passing, the release ends published"
 expect_state attest unpublished "a failed attestation leaves nothing published"
 expect_state upload unpublished "a failed upload leaves nothing published"
+# The stand-in gh must refuse a cleanup that names an empty or wrong tag, or that
+# omits --yes, and leave the release as it was; the right call removes it.
+gh_rc() { PATH="$scratch/bin:$PATH" GH_LOG="$scratch/gh.log" RELEASE_STATE="$scratch/state" FAIL_AT=none gh "$@" >/dev/null 2>&1 && echo 0 || echo 1; }
+printf 'absent\n' > "$scratch/state"; : > "$scratch/state.tag"
+gh_rc release create alpha-t --draft >/dev/null
+cleanup_case() { # cleanup_case <wanted rc> <description> <gh args...>
+  local want="$1" what="$2"; shift 2
+  local rc; rc="$(gh_rc "$@")"
+  if [[ "$rc" == "$want" ]]; then echo "ok   - $what"; else echo "FAIL - $what (gh exit was $rc)"; failures=$((failures + 1)); fi
+}
+cleanup_case 1 "a cleanup with an empty tag fails" release delete "" --yes
+cleanup_case 1 "a cleanup with a wrong tag fails" release delete alpha-other --yes
+cleanup_case 1 "a cleanup without --yes fails" release delete alpha-t
+[[ "$(cat "$scratch/state")" == draft ]] && echo "ok   - the failed cleanups left the release as it was" || { echo "FAIL - the failed cleanups changed the release"; failures=$((failures + 1)); }
+cleanup_case 0 "a cleanup naming the tag with --yes removes the release" release delete alpha-t --yes
+
 run_chain none
 if [[ -z "$unlisted" ]]; then
   echo "ok   - no job outside the release jobs would run a step"
