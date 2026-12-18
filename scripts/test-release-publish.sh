@@ -31,7 +31,7 @@ cat > "$scratch/bin/gh" <<'STUB'
 # Stand-in for gh. $RELEASE_STATE holds absent, draft or published; FAIL_AT is
 # none, attest or upload. Every call is logged.
 printf '%s\n' "$*" >> "$GH_LOG"
-state() { printf '%s\n' "$1" > "$RELEASE_STATE"; }
+state() { printf '%s\n' "$1" > "$RELEASE_STATE"; printf '%s\n' "$1" >> "$RELEASE_STATE.hist"; }
 tagfile="$RELEASE_STATE.tag"
 # The tag of the release, recorded on create. upload, edit, delete and download
 # must name it as the positional argument after the subcommand, and delete must carry --yes, as the real gh does, so an empty or wrong tag
@@ -118,6 +118,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
   mkdir -p "$work"
   printf 'absent\n' > "$scratch/state"
   : > "$scratch/state.tag"
+  : > "$scratch/state.hist"
   : > "$scratch/gh.log"
   while [[ "$progress" -eq 1 && "$rounds" -lt 20 ]]; do
     progress=0
@@ -166,6 +167,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
         if [[ "$step" == actions/attest@* ]]; then
           if [[ "$fail_at" == attest ]]; then jobfail=1; continue; fi
           : > "$work/x"
+          echo ATTEST >> "$scratch/gh.log"
         elif [[ "$step" == actions/download-artifact@* ]]; then
           mkdir -p "$work/dist"
           for f in usher-darwin-arm64 usher-linux-amd64 usher-linux-arm64; do : > "$work/dist/$f"; done
@@ -201,6 +203,33 @@ expect_state() { # expect_state <FAIL_AT> <wanted: published | unpublished> <des
 expect_state none published "with every step passing, the release ends published"
 expect_state attest unpublished "a failed attestation leaves nothing published"
 expect_state upload unpublished "a failed upload leaves nothing published"
+# The design is draft first: the release is never published before the last act,
+# so a publish-then-clean-up design, which leaves a published window by
+# construction, stays red. On a failure the history holds no published state; on
+# a full pass the release is created as a draft, attested, and published last.
+for fail_at in attest upload; do
+  run_chain "$fail_at"
+  if grep -qx published "$scratch/state.hist"; then
+    echo "FAIL - with a failing $fail_at the release is never published, even for a moment"
+    failures=$((failures + 1))
+  else
+    echo "ok   - with a failing $fail_at the release is never published, even for a moment"
+  fi
+done
+run_chain none
+calls="$(grep -v '^REJECTED' "$scratch/gh.log")"
+first="$(printf '%s\n' "$calls" | sed -n '1p')"
+last="$(printf '%s\n' "$calls" | tail -n 1)"
+attest_line="$(printf '%s\n' "$calls" | awk '/^ATTEST$/ && !n {n = NR} END {print n}')"
+publish_line="$(printf '%s\n' "$calls" | awk '/^release edit .*--draft=false/ {n = NR} END {print n}')"
+if [[ "$first" == release\ create\ *--draft* && -n "$attest_line" && -n "$publish_line" &&
+      "$attest_line" -lt "$publish_line" && "$last" == release\ edit\ *--draft=false* ]]; then
+  echo "ok   - the release is created draft, attested, and published as the last act"
+else
+  echo "FAIL - the release is created draft, attested, and published as the last act (first: $first; last: $last; attest at ${attest_line:-none}, publish at ${publish_line:-none})"
+  failures=$((failures + 1))
+fi
+
 # The stand-in gh must refuse a cleanup that names an empty or wrong tag, or that
 # omits --yes, and leave the release as it was; the right call removes it.
 gh_rc() { PATH="$scratch/bin:$PATH" GH_LOG="$scratch/gh.log" RELEASE_STATE="$scratch/state" FAIL_AT=none gh "$@" >/dev/null 2>&1 && echo 0 || echo 1; }
