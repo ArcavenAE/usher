@@ -32,6 +32,9 @@ fi
 # that names pull_request the wrong way round runs only for pull requests, so
 # the check reads the comparison, not the words.
 excludes_pull_requests() { # excludes_pull_requests <condition>
+  # An `||` can make the condition true for every run, and a `!` can flip a
+  # clause, so a condition that uses either is refused rather than parsed.
+  [[ "$1" != *"||"* && ! "$1" =~ \![[:space:]]*\( ]] || return 1
   [[ "$1" =~ github\.event\.workflow_run\.event[[:space:]]*!=[[:space:]]*\'pull_request\' ||
      "$1" =~ github\.event\.workflow_run\.event[[:space:]]*==[[:space:]]*\'push\' ]]
 }
@@ -48,12 +51,20 @@ check "the condition check accepts event != 'pull_request'" \
   excludes_pull_requests "github.event.workflow_run.event != 'pull_request' && x"
 check "the condition check accepts event == 'push'" \
   excludes_pull_requests "github.event.workflow_run.event == 'push'"
-if excludes_pull_requests "github.event.workflow_run.event == 'pull_request'"; then
-  echo "FAIL - the condition check rejects an inverted event == 'pull_request'"
-  failures=$((failures + 1))
-else
-  echo "ok   - the condition check rejects an inverted event == 'pull_request'"
-fi
+reject() { # reject <description> <condition>: ok when the condition check refuses it
+  if excludes_pull_requests "$2"; then
+    echo "FAIL - the condition check rejects $1"
+    failures=$((failures + 1))
+  else
+    echo "ok   - the condition check rejects $1"
+  fi
+}
+reject "an inverted event == 'pull_request'" \
+  "github.event.workflow_run.event == 'pull_request'"
+reject "an always-true condition joined by ||" \
+  "github.event.workflow_run.event != 'pull_request' || github.event.workflow_run.event == 'pull_request'"
+reject "a clause wrapped in !" \
+  "!(github.event.workflow_run.event != 'pull_request')"
 while IFS=$'\t' read -r job cond; do
   check "job $job excludes CI runs of pull requests (condition: $cond)" \
     excludes_pull_requests "$cond"
