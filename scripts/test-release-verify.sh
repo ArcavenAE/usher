@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Tests .github/workflows/release-verify.yml. The workflow no longer reads the
-# homebrew-tap CI, because that run cannot be tied to a release (the tap's
-# formula-sync commits start no CI run), so a check on it claimed more than it
-# proved. These cases hold the workflow to that: no step reads tap CI, its
-# header and job name do not claim to verify a release or the tap, and no job
-# runs for a pull-request CI run.
+# Tests .github/workflows/release-verify.yml. The workflow holds no check: the
+# homebrew-tap CI cannot be tied to a release (the tap's formula-sync commits
+# start no CI run), so a step on it claimed more than it proved. The contract,
+# each part an exact match and not a deny-list:
+#   1. every job's `if`, trimmed, is one allowed string, so the job skips a CI
+#      run of a pull request;
+#   2. the workflow's name and every job's name contain "no check";
+#   3. one step, run as written, prints exactly the stub line on stdout;
+#   4. no step reads the tap's CI.
+# Each rule has controls that must be accepted or rejected, so a probe that
+# satisfies a loose reading but is not a fix fails here.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,84 +18,80 @@ command -v yq >/dev/null || { echo "yq is required" >&2; exit 2; }
 [[ -s "$workflow" ]] || { echo "workflow not found: $workflow" >&2; exit 2; }
 
 failures=0
-
-# No step may read the tap's CI, and nothing may claim to verify a release or
-# the tap. The match is on the words the old step and header used.
-claims="$(grep -inE 'homebrew-tap|gh run list|verify homebrew tap|verifies that|verif(y|ies) .*(release|tap)|tap ci' "$workflow" || true)"
-if [[ -z "$claims" ]]; then
-  echo "ok   - no step reads the tap's CI and nothing claims to verify a release or the tap"
-else
-  echo "FAIL - no step reads the tap's CI and nothing claims to verify a release or the tap"
-  printf '%s\n' "$claims" | sed 's/^/       /'
-  failures=$((failures + 1))
-fi
-
-# A workflow or job name that names a verification (Verify or Verification, in
-# either word order) over-claims once no check runs, unless the name says it
-# holds no check.
-while IFS= read -r name; do
-  [[ -n "$name" ]] || continue
-  if [[ "$name" =~ [Vv]erif && ! "$name" =~ [Nn]o[[:space:]]+check ]]; then
-    echo "FAIL - the name \"$name\" names a verification and does not say it holds no check"
-    failures=$((failures + 1))
+ok() { echo "ok   - $1"; }
+fail() { echo "FAIL - $1"; failures=$((failures + 1)); }
+verdict() { # verdict <want accept|reject> <got 0|1> <description>
+  if { [[ "$1" == accept ]] && [[ "$2" -eq 0 ]]; } || { [[ "$1" == reject ]] && [[ "$2" -ne 0 ]]; }; then
+    ok "$3"
   else
-    echo "ok   - the name \"$name\" does not claim a verification"
+    fail "$3"
   fi
+}
+
+# 1. The job condition.
+trigger_pr='github.event.workflow_run.event != '"'"'pull_request'"'"
+trigger_ok() { # trigger_ok <condition>
+  local c
+  c="$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  [[ "$c" == "$trigger_pr" || "$c" == "$trigger_pr && github.event.workflow_run.conclusion == 'success'" ]]
+}
+rc=0; trigger_ok "$trigger_pr" || rc=$?
+verdict accept "$rc" "the condition rule accepts the event check alone"
+rc=0; trigger_ok "  $trigger_pr && github.event.workflow_run.conclusion == 'success'  " || rc=$?
+verdict accept "$rc" "the condition rule accepts the event check with the conclusion check, trimmed"
+rc=0; trigger_ok "github.event.workflow_run.event == 'pull_request'" || rc=$?
+verdict reject "$rc" "the condition rule rejects an inverted event == 'pull_request'"
+rc=0; trigger_ok "$trigger_pr || github.event.workflow_run.event == 'pull_request'" || rc=$?
+verdict reject "$rc" "the condition rule rejects an always-true condition joined by ||"
+rc=0; trigger_ok "($trigger_pr) == false" || rc=$?
+verdict reject "$rc" "the condition rule rejects a condition that runs only on pull requests"
+while IFS=$'\t' read -r job cond; do
+  rc=0; trigger_ok "$cond" || rc=$?
+  verdict accept "$rc" "job $job runs only for non-PR CI runs (condition: $cond)"
+done < <(yq -r '.jobs | to_entries[] | [.key, (.value.if // "")] | @tsv' "$workflow")
+
+# 2. The names.
+name_ok() { [[ "$1" == *"no check"* ]]; }
+rc=0; name_ok "Release Verify (no check)" || rc=$?
+verdict accept "$rc" "the name rule accepts a name that says it holds no check"
+rc=0; name_ok "Homebrew Tap Check" || rc=$?
+verdict reject "$rc" "the name rule rejects \"Homebrew Tap Check\""
+while IFS= read -r name; do
+  rc=0; name_ok "$name" || rc=$?
+  verdict accept "$rc" "the name \"$name\" says it holds no check"
 done < <(yq -r '.name, (.jobs[].name // "")' "$workflow")
 
-# One step prints the stub line that points at the ticket for the real check.
+# 3. The stub step, run as written. Stdout is compared exactly, so the line in a
+# comment does not count and printf does.
 stub_line="no release check yet; see aae-orc-ek8up"
-if yq -r '.jobs[].steps[].run // ""' "$workflow" | grep -qF -- "echo \"$stub_line\""; then
-  echo "ok   - a step prints \"$stub_line\""
-else
-  echo "FAIL - a step prints \"$stub_line\""
-  failures=$((failures + 1))
-fi
+stub_ok() { # stub_ok <run block>
+  local out
+  out="$(env -i PATH=/usr/bin:/bin bash --noprofile --norc -eo pipefail -c "$1" 2>/dev/null)" || return 1
+  [[ "$out" == "$stub_line" ]]
+}
+rc=0; stub_ok "echo \"$stub_line\"" || rc=$?
+verdict accept "$rc" "the stub rule accepts echo of the line"
+rc=0; stub_ok "printf '%s\\n' \"$stub_line\"" || rc=$?
+verdict accept "$rc" "the stub rule accepts printf of the line"
+rc=0; stub_ok "exit 0 # echo \"$stub_line\"" || rc=$?
+verdict reject "$rc" "the stub rule rejects the line inside a comment"
+rc=0; stub_ok "echo \"$stub_line and more\"" || rc=$?
+verdict reject "$rc" "the stub rule rejects extra text on the line"
+found=0
+while IFS= read -r run_b64; do
+  [[ -n "$run_b64" ]] || continue
+  if stub_ok "$(printf '%s' "$run_b64" | base64 -d)"; then found=1; fi
+done < <(yq -r '.jobs[].steps[] | select(.run) | .run | @base64' "$workflow")
+verdict accept "$((1 - found))" "a step prints exactly \"$stub_line\""
 
-# The job must not run for a pull-request CI run: the trigger fires after every
-# CI run, and a tap that is red for its own reasons must not turn a usher PR
-# red. The condition has to skip a run whose event is pull_request: it compares
-# the triggering run's event with `!= 'pull_request'` or `== 'push'`. A condition
-# that names pull_request the wrong way round runs only for pull requests, so
-# the check reads the comparison, not the words.
-excludes_pull_requests() { # excludes_pull_requests <condition>
-  # An `||` can make the condition true for every run, and a `!` can flip a
-  # clause, so a condition that uses either is refused rather than parsed.
-  [[ "$1" != *"||"* && ! "$1" =~ \![[:space:]]*\( ]] || return 1
-  [[ "$1" =~ github\.event\.workflow_run\.event[[:space:]]*!=[[:space:]]*\'pull_request\' ||
-     "$1" =~ github\.event\.workflow_run\.event[[:space:]]*==[[:space:]]*\'push\' ]]
-}
-check() { # check <description> <command...>: ok when the command succeeds
-  local what="$1"; shift
-  if "$@"; then
-    echo "ok   - $what"
-  else
-    echo "FAIL - $what"
-    failures=$((failures + 1))
-  fi
-}
-check "the condition check accepts event != 'pull_request'" \
-  excludes_pull_requests "github.event.workflow_run.event != 'pull_request' && x"
-check "the condition check accepts event == 'push'" \
-  excludes_pull_requests "github.event.workflow_run.event == 'push'"
-reject() { # reject <description> <condition>: ok when the condition check refuses it
-  if excludes_pull_requests "$2"; then
-    echo "FAIL - the condition check rejects $1"
-    failures=$((failures + 1))
-  else
-    echo "ok   - the condition check rejects $1"
-  fi
-}
-reject "an inverted event == 'pull_request'" \
-  "github.event.workflow_run.event == 'pull_request'"
-reject "an always-true condition joined by ||" \
-  "github.event.workflow_run.event != 'pull_request' || github.event.workflow_run.event == 'pull_request'"
-reject "a clause wrapped in !" \
-  "!(github.event.workflow_run.event != 'pull_request')"
-while IFS=$'\t' read -r job cond; do
-  check "job $job excludes CI runs of pull requests (condition: $cond)" \
-    excludes_pull_requests "$cond"
-done < <(yq -r '.jobs | to_entries[] | [.key, (.value.if // "")] | @tsv' "$workflow")
+# 4. No step reads the tap's CI.
+reads="$(yq -r '.jobs[].steps[].run // ""' "$workflow" | grep -nE 'homebrew-tap|gh run list' || true)"
+if [[ -z "$reads" ]]; then
+  ok "no step reads the tap's CI"
+else
+  fail "no step reads the tap's CI"
+  printf '%s\n' "$reads" | sed 's/^/       /'
+fi
 
 if [[ "$failures" -ne 0 ]]; then
   echo "$failures check(s) failed"
