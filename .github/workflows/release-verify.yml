@@ -1,7 +1,10 @@
-# Release Verification
+# Release Verify (no check)
 # Triggers: after release or CI workflows complete
-# Verifies that the homebrew-tap CI passed after formula push
-name: Release Verify
+# Holds no check. The homebrew-tap CI cannot be tied to a release, because the
+# tap's formula-sync commits start no CI run, so a step on it claimed more than
+# it proved. The check of the formula itself is tracked in aae-orc-ek8up, which
+# also owns the trigger below.
+name: Release Verify (no check)
 
 on:
   workflow_run:
@@ -13,8 +16,8 @@ permissions:
 
 jobs:
   verify-tap:
-    name: Verify Homebrew Tap
-    if: github.event.workflow_run.conclusion == 'success'
+    name: Tap (no check)
+    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -22,60 +25,5 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Check tap CI status
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          # A run still in progress is polled this many times, this many
-          # seconds apart (ten minutes by default), then counts as a failure.
-          TAP_POLL_TRIES: "30"
-          TAP_POLL_SECONDS: "20"
-        run: |
-          echo "Checking homebrew-tap CI status..."
-
-          # The newest push-event run of the tap's CI workflow on main. The
-          # tap's other workflows and its pull-request runs do not stand in
-          # for it. A gh error, a missing token or an empty answer fails the
-          # step: a check that cannot fail is a check never run.
-          tries=0
-          while :; do
-            tries=$((tries + 1))
-            if ! RUNS=$(gh run list \
-              --repo arcavenae/homebrew-tap \
-              --workflow CI \
-              --branch main \
-              --event push \
-              --limit 1 \
-              --json status,conclusion,headBranch,createdAt); then
-              echo "::error::Could not read homebrew-tap CI runs (gh failed)."
-              exit 1
-            fi
-
-            if [[ "$(echo "$RUNS" | jq 'length')" -eq 0 ]]; then
-              echo "::error::No push-event CI run of the CI workflow on main found in homebrew-tap."
-              exit 1
-            fi
-
-            echo "Latest tap CI run:"
-            echo "$RUNS" | jq '.'
-
-            STATUS=$(echo "$RUNS" | jq -r '.[0].status')
-            CONCLUSION=$(echo "$RUNS" | jq -r '.[0].conclusion // ""')
-
-            if [[ "$STATUS" == "completed" ]]; then
-              break
-            fi
-            if [[ "$tries" -ge "$TAP_POLL_TRIES" ]]; then
-              echo "::error::Homebrew tap CI still $STATUS after $tries checks."
-              exit 1
-            fi
-            echo "Homebrew tap CI is $STATUS; checking again in ${TAP_POLL_SECONDS}s."
-            sleep "$TAP_POLL_SECONDS"
-          done
-
-          if [[ "$CONCLUSION" == "success" ]]; then
-            echo "Homebrew tap CI passed."
-          else
-            echo "::error::Homebrew tap CI concluded '$CONCLUSION'. Check https://github.com/arcavenae/homebrew-tap/actions"
-            exit 1
-          fi
+      - name: Say that no release check exists yet
+        run: echo "no release check yet; see aae-orc-ek8up"
