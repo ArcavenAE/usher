@@ -1,7 +1,10 @@
-# Release Verification
+# Release Verify (no check)
 # Triggers: after release or CI workflows complete
-# Verifies that the homebrew-tap CI passed after formula push
-name: Release Verify
+# Holds no check. The homebrew-tap CI cannot be tied to a release, because the
+# tap's formula-sync commits start no CI run, so a step on it claimed more than
+# it proved. The check of the formula itself is tracked in aae-orc-ek8up, which
+# also owns the trigger below.
+name: Release Verify (no check)
 
 on:
   workflow_run:
@@ -13,8 +16,8 @@ permissions:
 
 jobs:
   verify-tap:
-    name: Verify Homebrew Tap
-    if: github.event.workflow_run.conclusion == 'success'
+    name: Tap (no check)
+    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -22,33 +25,5 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Check tap CI status
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          echo "Checking homebrew-tap CI status..."
-
-          # Get the latest workflow run from the tap repo
-          RUNS=$(gh run list \
-            --repo arcavenae/homebrew-tap \
-            --limit 1 \
-            --json status,conclusion,headBranch,createdAt \
-            2>/dev/null || echo "[]")
-
-          if [[ "$RUNS" == "[]" ]]; then
-            echo "No CI runs found in homebrew-tap (may not have CI configured)"
-            exit 0
-          fi
-
-          echo "Latest tap CI run:"
-          echo "$RUNS" | jq '.'
-
-          CONCLUSION=$(echo "$RUNS" | jq -r '.[0].conclusion // "pending"')
-
-          if [[ "$CONCLUSION" == "failure" ]]; then
-            echo "::warning::Homebrew tap CI failed. Check https://github.com/arcavenae/homebrew-tap/actions"
-          elif [[ "$CONCLUSION" == "success" ]]; then
-            echo "Homebrew tap CI passed."
-          else
-            echo "Homebrew tap CI status: $CONCLUSION"
-          fi
+      - name: Say that no release check exists yet
+        run: echo "no release check yet; see aae-orc-ek8up"
