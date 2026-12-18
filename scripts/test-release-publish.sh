@@ -33,10 +33,11 @@ cat > "$scratch/bin/gh" <<'STUB'
 printf '%s\n' "$*" >> "$GH_LOG"
 state() { printf '%s\n' "$1" > "$RELEASE_STATE"; }
 tagfile="$RELEASE_STATE.tag"
-# The tag of the release, recorded on create. upload, edit and delete must name
-# it, and delete must carry --yes, as the real gh does, so an empty or wrong tag
+# The tag of the release, recorded on create. upload, edit, delete and download
+# must name it as the positional argument after the subcommand, and delete must carry --yes, as the real gh does, so an empty or wrong tag
 # fails and leaves the release as it was.
-named() { [[ -s "$tagfile" && " $* " == *" $(cat "$tagfile") "* ]]; }
+reject() { printf 'REJECTED %s\n' "$*" >> "$GH_LOG"; echo "gh: $1" >&2; exit 1; }
+named() { [[ -s "$tagfile" && "${3:-}" == "$(cat "$tagfile")" ]]; }
 case "$1 ${2:-}" in
   "release create")
     printf '%s\n' "${3:-}" > "$tagfile"
@@ -44,20 +45,20 @@ case "$1 ${2:-}" in
     [[ "$FAIL_AT" == upload ]] && { echo "gh: upload failed" >&2; exit 1; }
     ;;
   "release upload")
-    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
+    named "$@" || reject "release not found: $*"
     [[ "$FAIL_AT" == upload ]] && { echo "gh: upload failed" >&2; exit 1; }
     ;;
   "release edit")
-    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
+    named "$@" || reject "release not found: $*"
     if [[ " $* " == *" --draft=false "* ]]; then state published; fi
     ;;
   "release delete")
-    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
-    [[ " $* " == *" --yes "* || " $* " == *" -y "* ]] || { echo "gh: --yes required without a terminal" >&2; exit 1; }
+    named "$@" || reject "release not found: $*"
+    [[ " $* " == *" --yes "* || " $* " == *" -y "* ]] || reject "--yes required: $*"
     state absent
     ;;
   "release download")
-    named "${@:3}" || { echo "gh: release not found" >&2; exit 1; }
+    named "$@" || reject "release not found: $*"
     dir="."; prev=""
     for a in "$@"; do [[ "$prev" == --dir ]] && dir="$a"; prev="$a"; done
     mkdir -p "$dir"
@@ -169,7 +170,7 @@ run_chain() { # run_chain <FAIL_AT>; sets final (the release state), ran, unlist
           mkdir -p "$work/dist"
           for f in usher-darwin-arm64 usher-linux-amd64 usher-linux-arm64; do : > "$work/dist/$f"; done
         elif [[ -z "$step" ]]; then
-          yq -r ".jobs.\"$job\".steps[$i].run // \"\"" "$ci" | sed 's/\${{[^}]*}}/x/g' > "$work/step.sh"
+          yq -r ".jobs.\"$job\".steps[$i].run // \"\"" "$ci" | sed -e 's/\${{[^}]*outputs\.tag *}}/alpha-test-tag/g' -e 's/\${{[^}]*}}/x/g' > "$work/step.sh"
           if ! (cd "$work" && PATH="$scratch/bin:$PATH" GH_TOKEN=stub GH_LOG="$scratch/gh.log" \
                   RELEASE_STATE="$scratch/state" FAIL_AT="$fail_at" \
                   bash --noprofile --norc -eo pipefail step.sh >/dev/null 2>&1); then
@@ -215,6 +216,22 @@ cleanup_case 1 "a cleanup with a wrong tag fails" release delete alpha-other --y
 cleanup_case 1 "a cleanup without --yes fails" release delete alpha-t
 [[ "$(cat "$scratch/state")" == draft ]] && echo "ok   - the failed cleanups left the release as it was" || { echo "FAIL - the failed cleanups changed the release"; failures=$((failures + 1)); }
 cleanup_case 0 "a cleanup naming the tag with --yes removes the release" release delete alpha-t --yes
+
+# A cleanup that names an empty tag (the tag was set in another step's shell) must
+# not rescue a failed upload: the stand-in refuses the delete and the release is
+# not removed. The step is added to a copy of ci.yml, to the job that creates
+# the release.
+real_ci="$ci"
+ci="$scratch/probe.yml"
+yq '.jobs."create-release".steps += [{"name": "Probe cleanup", "if": "failure()", "run": "gh release delete \"$TAG\" --repo \"${{ github.repository }}\" --yes"}]' "$real_ci" > "$ci"
+run_chain upload
+if grep -q '^REJECTED release not found' "$scratch/gh.log" && [[ "$final" != absent ]]; then
+  echo "ok   - a cleanup with an empty tag is refused and removes nothing"
+else
+  echo "FAIL - a cleanup with an empty tag is refused and removes nothing (release ended $final)"
+  failures=$((failures + 1))
+fi
+ci="$real_ci"
 
 run_chain none
 if [[ -z "$unlisted" ]]; then
