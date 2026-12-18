@@ -457,16 +457,22 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
-      - name: Clean old releases (keep 30, before the publish so the publish is the last release call)
+      - name: Clean old releases (keep 30 published prereleases, never the one being published)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          TAG="${{ needs.build-release.outputs.tag }}"
+          # Drafts do not count toward the 30, and the release this run is
+          # about to publish is never a candidate, so a re-run cannot delete it.
+          # One failed delete is reported and the prune goes on, so it never
+          # stops the publish step.
           gh release list --repo "${{ github.repository }}" \
-            --limit 1000 --json tagName,isPrerelease,createdAt \
-            --jq '[.[] | select(.isPrerelease)] | sort_by(.createdAt) | reverse | .[30:] | .[].tagName' \
+            --limit 1000 --json tagName,isPrerelease,isDraft,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.isDraft | not) and .tagName != "'"$TAG"'")] | sort_by(.createdAt) | reverse | .[30:] | .[].tagName' \
           | while read -r tag; do
               echo "Deleting old release: $tag"
-              gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
+              gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag \
+                || echo "::warning::could not delete old release $tag"
             done
       - name: Publish the release
         env:
