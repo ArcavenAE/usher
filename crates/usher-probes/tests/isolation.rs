@@ -1,6 +1,11 @@
 //! The probe crate stays out of every shipping build: no other member depends
 //! on it, and the signing-crate guard passes with it in the workspace.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::{fs, path::PathBuf, process::Command};
 
 fn workspace_root() -> PathBuf {

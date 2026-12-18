@@ -820,6 +820,10 @@ mod tests {
     /// symlink to a FIFO must be refused as a symlink, and the read must not
     /// wait for a writer that never comes.
     #[test]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "the test makes a fifo with mkfifo and never runs a usher command"
+    )]
     fn a_file_swapped_for_a_symlink_to_a_fifo_is_refused_without_blocking() {
         let dir = std::env::temp_dir().join(format!("usher-fifo-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("create scratch");

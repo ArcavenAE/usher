@@ -1,10 +1,9 @@
 //! Installed tools (story 2.1): the row model, the installer tables and the paths the
 //! readers in `usher-cli` use.
 //!
-//! Every answer here comes from files an installer already wrote. No installer is run:
-//! a plain `mise` call makes its own network check, and a `brew` call that reads the
-//! formula index can fetch it, so the first version of the story spawns nothing and the
-//! behind-check waits for the egress port's client.
+//! The rows come from files an installer already wrote. This crate runs no installer
+//! itself: the behind-check (`behind`) asks the runner port for the two queries in
+//! [`allowed_invocations`], and a plain `mise` or `brew` call is never made.
 
 use std::path::{Path, PathBuf};
 
@@ -314,9 +313,11 @@ pub fn no_update_env(installer: Installer) -> &'static [(&'static str, &'static 
     }
 }
 
-/// The exact argument lists usher may run. Empty while no installer is run.
+/// The exact argument lists usher may run, through the runner port and nowhere else
+/// (operator ruling I-1094, director ruling 01M98X7109). The mise list is the fixed
+/// prefix; the behind-check appends the one tool name to ask about.
 pub fn allowed_invocations() -> &'static [&'static [&'static str]] {
-    &[]
+    &[&["brew", "outdated", "--json=v2"], &["mise", "latest"]]
 }
 
 /// The install or update command for a package, as text.
@@ -391,7 +392,7 @@ pub fn join_versions(versions: &[String]) -> String {
         .join(", ")
 }
 
-fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let mut left = a.split('.');
     let mut right = b.split('.');

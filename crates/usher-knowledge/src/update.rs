@@ -133,8 +133,14 @@ mod tests {
 
     const SEED: &str = include_str!("../knowledge/harness-knowledge.toml");
 
+    /// The embedded content with its sequence line set to `sequence`, whatever
+    /// number the seed carries.
     fn with_sequence(sequence: u64) -> String {
-        SEED.replace("\nsequence = 5\n", &format!("\nsequence = {sequence}\n"))
+        let (head, rest) = SEED
+            .split_once("\nsequence = ")
+            .expect("the seed has a sequence line");
+        let (_, tail) = rest.split_once('\n').expect("the sequence line ends");
+        format!("{head}\nsequence = {sequence}\n{tail}")
     }
 
     /// The held file for these tests: the embedded content at sequence 1, so
@@ -169,7 +175,7 @@ mod tests {
                 &trusting(&signer, None),
             )
             .expect("accepted");
-        assert_eq!(version.to_string(), "knowledge v2 (schema 5)");
+        assert_eq!(version.to_string(), "knowledge v2 (schema 6)");
         assert_eq!(sequence(&knowledge), 2);
     }
 
