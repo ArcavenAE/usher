@@ -23,32 +23,59 @@ jobs:
           egress-policy: audit
 
       - name: Check tap CI status
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          # A run still in progress is polled this many times, this many
+          # seconds apart (ten minutes by default), then counts as a failure.
+          TAP_POLL_TRIES: "30"
+          TAP_POLL_SECONDS: "20"
         run: |
           echo "Checking homebrew-tap CI status..."
 
-          # Get the latest workflow run from the tap repo
-          RUNS=$(gh run list \
-            --repo arcavenae/homebrew-tap \
-            --limit 1 \
-            --json status,conclusion,headBranch,createdAt \
-            2>/dev/null || echo "[]")
+          # The newest push-event run of the tap's CI workflow on main. The
+          # tap's other workflows and its pull-request runs do not stand in
+          # for it. A gh error, a missing token or an empty answer fails the
+          # step: a check that cannot fail is a check never run.
+          tries=0
+          while :; do
+            tries=$((tries + 1))
+            if ! RUNS=$(gh run list \
+              --repo arcavenae/homebrew-tap \
+              --workflow CI \
+              --branch main \
+              --event push \
+              --limit 1 \
+              --json status,conclusion,headBranch,createdAt); then
+              echo "::error::Could not read homebrew-tap CI runs (gh failed)."
+              exit 1
+            fi
 
-          if [[ "$RUNS" == "[]" ]]; then
-            echo "No CI runs found in homebrew-tap (may not have CI configured)"
-            exit 0
-          fi
+            if [[ "$(echo "$RUNS" | jq 'length')" -eq 0 ]]; then
+              echo "::error::No push-event CI run of the CI workflow on main found in homebrew-tap."
+              exit 1
+            fi
 
-          echo "Latest tap CI run:"
-          echo "$RUNS" | jq '.'
+            echo "Latest tap CI run:"
+            echo "$RUNS" | jq '.'
 
-          CONCLUSION=$(echo "$RUNS" | jq -r '.[0].conclusion // "pending"')
+            STATUS=$(echo "$RUNS" | jq -r '.[0].status')
+            CONCLUSION=$(echo "$RUNS" | jq -r '.[0].conclusion // ""')
 
-          if [[ "$CONCLUSION" == "failure" ]]; then
-            echo "::warning::Homebrew tap CI failed. Check https://github.com/arcavenae/homebrew-tap/actions"
-          elif [[ "$CONCLUSION" == "success" ]]; then
+            if [[ "$STATUS" == "completed" ]]; then
+              break
+            fi
+            if [[ "$tries" -ge "$TAP_POLL_TRIES" ]]; then
+              echo "::error::Homebrew tap CI still $STATUS after $tries checks."
+              exit 1
+            fi
+            echo "Homebrew tap CI is $STATUS; checking again in ${TAP_POLL_SECONDS}s."
+            sleep "$TAP_POLL_SECONDS"
+          done
+
+          if [[ "$CONCLUSION" == "success" ]]; then
             echo "Homebrew tap CI passed."
           else
-            echo "Homebrew tap CI status: $CONCLUSION"
+            echo "::error::Homebrew tap CI concluded '$CONCLUSION'. Check https://github.com/arcavenae/homebrew-tap/actions"
+            exit 1
           fi
