@@ -1,11 +1,11 @@
 # Release Verify (no check)
 # Triggers: after the CI workflow completes. The trigger follows the release
-# path in ci.yml, which builds, signs and releases from CI, so no separate
+# path in ci.yml, which builds, optionally signs, and releases from CI, so no separate
 # Release workflow exists to wait for.
 # Holds no check. The homebrew-tap CI cannot be tied to a release, because the
 # tap's formula-sync commits start no CI run, so a step on it claimed more than
 # it proved. The check of the formula itself is tracked in aae-orc-ek8up, which
-# also owns the trigger below.
+# revisits the trigger below when it adds the check.
 name: Release Verify (no check)
 
 on:

@@ -71,7 +71,7 @@ chmod +x "$scratch/bin/gh"
 
 # The jobs that depend on build-release, closed over `needs`, in file order.
 # Jobs the test is allowed to run. A job the fix adds is named here explicitly.
-release_jobs=(create-release attest-release)
+release_jobs=(create-release attest-release publish-release)
 chain=()
 roots=(build-release)
 while :; do
