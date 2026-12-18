@@ -6,7 +6,9 @@
 #   1. the workflow name and every job name contain "no check" as whole words;
 #   2. every job's `if`, trimmed, is one allowed string, so the job skips a CI
 #      run of a pull request;
-#   3. every job has exactly two steps: the harden-runner step, pinned by a full
+#   3. the workflow has exactly one job, and only the keys name, on,
+#      permissions and jobs (job: name, if, runs-on, steps, permissions);
+#   4. every job has exactly two steps: the harden-runner step, pinned by a full
 #      commit sha and set to audit, and one stub step whose run, trimmed, is the
 #      echo or the printf of the stub line. Any other step, `uses` or `run`,
 #      fails.
@@ -29,10 +31,19 @@ trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
 violations() {
   local y="$1" name job cond step0 with0 keys0 step1 keys1 run1 count
   name_ok() { [[ "$1" =~ (^|[^[:alpha:]])no\ check($|[^[:alpha:]]) ]]; }
+  # Keys outside these lists can change how a step runs (defaults.run.shell, env,
+  # container, services), so they are refused, and exactly one job must exist.
+  local extra
+  extra="$(printf '%s\n' "$y" | yq -r '. | keys | .[] | select(. != "name" and . != "on" and . != "permissions" and . != "jobs")')"
+  [[ -z "$extra" ]] || echo "workflow has keys outside name, on, permissions, jobs: $(echo $extra)"
+  count="$(printf '%s\n' "$y" | yq -r '.jobs | length')"
+  [[ "$count" == 1 ]] || echo "workflow has $count jobs, not exactly one"
   name="$(printf '%s\n' "$y" | yq -r '.name // ""')"
   name_ok "$name" || echo "workflow name \"$name\" lacks the words \"no check\""
   while IFS= read -r job; do
     [[ -n "$job" ]] || continue
+    extra="$(printf '%s\n' "$y" | yq -r ".jobs.\"$job\" | keys | .[] | select(. != \"name\" and . != \"if\" and . != \"runs-on\" and . != \"steps\" and . != \"permissions\")")"
+    [[ -z "$extra" ]] || echo "job $job has keys outside name, if, runs-on, steps, permissions: $(echo $extra)"
     name="$(printf '%s\n' "$y" | yq -r ".jobs.\"$job\".name // \"\"")"
     name_ok "$name" || echo "job $job name \"$name\" lacks the words \"no check\""
     cond="$(trim "$(printf '%s\n' "$y" | yq -r ".jobs.\"$job\".if // \"\"")")"
@@ -112,6 +123,15 @@ verdict reject "an inverted event == 'pull_request'" \
   "$(fixture 'Release Verify (no check)' 'Tap (no check)' "github.event.workflow_run.event == 'pull_request'" '' "$good_run")"
 verdict reject "the name Homebrew Tap Check" \
   "$(fixture 'Homebrew Tap Check' 'Homebrew Tap Check' "$event_check" '' "$good_run")"
+
+verdict reject "workflow defaults.run.shell, a custom shell that runs before the step" \
+  "$(fixture 'Release Verify (no check)' 'Tap (no check)' "$event_check" '' "$good_run"; printf 'defaults:\n  run:\n    shell: "bash -c '"'"'gh run list; {0}'"'"'"\n')"
+verdict reject "a job env that carries a token" \
+  "$(fixture 'Release Verify (no check)' 'Tap (no check)' "$event_check" '' "$good_run" | sed 's/^    runs-on: ubuntu-latest$/&\n    env:\n      GH_TOKEN: x/')"
+verdict reject "a job container" \
+  "$(fixture 'Release Verify (no check)' 'Tap (no check)' "$event_check" '' "$good_run" | sed 's/^    runs-on: ubuntu-latest$/&\n    container: alpine/')"
+verdict reject "an empty jobs map" \
+  "$(printf 'name: Release Verify (no check)\njobs: {}\n')"
 
 verdict accept "release-verify.yml holds the contract" "$(cat "$workflow")"
 
