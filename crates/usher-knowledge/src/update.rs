@@ -546,6 +546,10 @@ mod tests {
         let cases = [
             ("no final newline", without_final),
             ("CRLF line ends", crlf),
+            (
+                "a CR before the last newline only",
+                format!("{}\r\n", canonical.trim_end_matches('\n')),
+            ),
             ("a blank line at the end", format!("{canonical}\n")),
             ("a blank line at the start", format!("\n{canonical}")),
         ];
