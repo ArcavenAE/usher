@@ -211,17 +211,14 @@ mod tests {
             &current.public_key_base64(),
             next.map(MlDsaSigner::public_key_base64).as_deref(),
         );
-        assert!(
-            keys.is_ok(),
-            "an ML-DSA-87 public key must be trusted: {keys:?}"
-        );
+        assert!(keys.is_ok(), "an ML-DSA-87 public key must be trusted");
         keys.unwrap_or_default()
     }
 
     /// Takes the update, which must succeed, and returns the new sequence.
     fn taken(knowledge: &mut Knowledge, file: &str, signature: &str, keys: &TrustedKeys) -> u64 {
         let result = knowledge.update(file.as_bytes(), signature, keys);
-        assert!(result.is_ok(), "a valid signed update is taken: {result:?}");
+        assert!(result.is_ok(), "a valid signed update is taken");
         sequence(knowledge)
     }
 
@@ -238,6 +235,15 @@ mod tests {
         assert_eq!(sequence(knowledge), 1, "the old knowledge stays");
         assert!(!err.next_action().is_empty());
         err
+    }
+
+    /// Checks the refusal's status holds `needle`. The failure text names only
+    /// `what`, never the status, which can carry a key id.
+    fn says(err: &UsherError, needle: &str, what: &str) {
+        assert!(
+            err.status().contains(needle),
+            "the refusal does not say: {what}"
+        );
     }
 
     #[test]
@@ -261,7 +267,7 @@ mod tests {
         let (current, next) = (MlDsaSigner::new(), MlDsaSigner::new());
         let (current_key, next_key) = (current.public_key_base64(), next.public_key_base64());
         let trusted = TrustedKeys::from_pairs(&[("current", &current_key), ("next", &next_key)]);
-        assert!(trusted.is_ok(), "ML-DSA-87 pairs are read: {trusted:?}");
+        assert!(trusted.is_ok(), "ML-DSA-87 pairs are read");
         let trusted = trusted.unwrap_or_default();
         let file = with_sequence(2);
         let mut knowledge = held();
@@ -293,7 +299,7 @@ mod tests {
             &trusting(&signer, None),
         );
         assert_eq!(err.check(), CHECK);
-        assert!(err.status().contains("does not match"), "{}", err.status());
+        says(&err, "does not match", "the signature does not match");
     }
 
     #[test]
@@ -306,10 +312,10 @@ mod tests {
             let mut knowledge = held();
             let err = refused(&mut knowledge, file.as_bytes(), &signature, &keys);
             assert_eq!(err.check(), CHECK, "context `{context}`");
-            assert!(
-                err.status().contains("does not match"),
-                "context `{context}`: {}",
-                err.status()
+            says(
+                &err,
+                "does not match",
+                &format!("a mismatch under context `{context}`"),
             );
         }
     }
@@ -326,16 +332,12 @@ mod tests {
             &signature,
             &trusting(&trusted, None),
         );
-        assert!(
-            err.status().contains("not in the trusted list"),
-            "{}",
-            err.status()
+        says(
+            &err,
+            "not in the trusted list",
+            "the key is not in the trusted list",
         );
-        assert!(
-            err.status().contains(&stranger.key_id_hex()),
-            "{}",
-            err.status()
-        );
+        says(&err, &stranger.key_id_hex(), "the stranger key id");
     }
 
     #[test]
@@ -349,7 +351,11 @@ mod tests {
             &old.sign(file.as_bytes()),
             &trusting(&current, None),
         );
-        assert!(err.status().contains("not in the trusted list"));
+        says(
+            &err,
+            "not in the trusted list",
+            "the key is not in the trusted list",
+        );
     }
 
     #[test]
@@ -373,11 +379,10 @@ mod tests {
                 .update(file.as_bytes(), &signer.sign(file.as_bytes()), &trusted)
                 .expect_err("not higher");
             assert_eq!(err.check(), "check the update's sequence number");
-            assert!(
-                err.status()
-                    .contains(&format!("sequence {sequence_number} is not higher than 3")),
-                "{}",
-                err.status()
+            says(
+                &err,
+                &format!("sequence {sequence_number} is not higher than 3"),
+                "the sequence is not higher",
             );
             assert_eq!(sequence(&knowledge), 3);
         }
@@ -400,8 +405,7 @@ mod tests {
         assert_ne!(err.check(), CHECK);
         assert!(
             err.check().contains("claude-code.config-dir-variable"),
-            "{}",
-            err.check()
+            "the check does not name the item"
         );
     }
 
@@ -431,7 +435,7 @@ mod tests {
             &minisign,
             &trusting(&ml_dsa, None),
         );
-        assert!(err.status().contains(NOT_A_SIGNATURE), "{}", err.status());
+        says(&err, NOT_A_SIGNATURE, "not an ML-DSA-87 signature file");
     }
 
     #[test]
@@ -477,11 +481,7 @@ mod tests {
         for (what, bad) in cases {
             let mut knowledge = held();
             let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
-            assert!(
-                err.status().contains(NOT_A_SIGNATURE),
-                "{what}: {}",
-                err.status()
-            );
+            says(&err, NOT_A_SIGNATURE, what);
         }
     }
 
@@ -496,21 +496,17 @@ mod tests {
         let names_next = current.signature_file(&next.key_id_hex(), &raw);
         let mut knowledge = held();
         let err = refused(&mut knowledge, file.as_bytes(), &names_next, &keys);
-        assert!(err.status().contains("does not match"), "{}", err.status());
+        says(&err, "does not match", "the signature does not match");
         // The id line names a key that is not trusted at all.
         let names_stranger = current.signature_file(&stranger.key_id_hex(), &raw);
         let mut knowledge = held();
         let err = refused(&mut knowledge, file.as_bytes(), &names_stranger, &keys);
-        assert!(
-            err.status().contains("not in the trusted list"),
-            "{}",
-            err.status()
+        says(
+            &err,
+            "not in the trusted list",
+            "the key is not in the trusted list",
         );
-        assert!(
-            err.status().contains(&stranger.key_id_hex()),
-            "{}",
-            err.status()
-        );
+        says(&err, &stranger.key_id_hex(), "the stranger key id");
     }
 
     #[test]
@@ -526,7 +522,7 @@ mod tests {
             &upper,
             &trusting(&signer, None),
         );
-        assert!(err.status().contains(NOT_A_SIGNATURE), "{}", err.status());
+        says(&err, NOT_A_SIGNATURE, "not an ML-DSA-87 signature file");
     }
 
     /// The pinned byte form: three lines, each ended by one LF (0x0A), the last
@@ -556,11 +552,7 @@ mod tests {
         for (what, bad) in cases {
             let mut knowledge = held();
             let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
-            assert!(
-                err.status().contains(NOT_A_SIGNATURE),
-                "{what}: {}",
-                err.status()
-            );
+            says(&err, NOT_A_SIGNATURE, what);
         }
     }
 

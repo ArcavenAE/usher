@@ -28,9 +28,9 @@ pub const SPKI_PREFIX: [u8; 22] = [
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Decodes standard padded base64, or `None` on any other input.
+/// Decodes standard padded base64, or `None` on any other input. Whitespace
+/// anywhere in the text, at its ends included, is other input.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim();
     if !text.len().is_multiple_of(4) {
         return None;
     }
@@ -120,7 +120,6 @@ pub fn parse(list: &str) -> Result<Vec<Entry>, String> {
                 return Err(format!("entry role `{other}` must be `current` or `next`"));
             }
         };
-        let key = key.trim();
         decode_key(key).map_err(|why| {
             format!(
                 "the `{}` key is not an ML-DSA-87 public key: {why}",
@@ -225,7 +224,7 @@ mod tests {
         let parsed = parse(&format!("current:{good}"));
         assert!(
             parsed.is_ok(),
-            "a DER SubjectPublicKeyInfo ML-DSA-87 key must parse: {parsed:?}"
+            "a DER SubjectPublicKeyInfo ML-DSA-87 key must parse"
         );
     }
 
@@ -233,7 +232,7 @@ mod tests {
     fn current_and_next_parse_in_order() {
         let (current, next) = (key(), key());
         let parsed = parse(&format!("current:{current}, next:{next}"));
-        assert!(parsed.is_ok(), "two ML-DSA-87 keys must parse: {parsed:?}");
+        assert!(parsed.is_ok(), "two ML-DSA-87 keys must parse");
         let list = parsed.unwrap_or_default();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].role, Role::Current);
@@ -250,12 +249,18 @@ mod tests {
             ("the prefix alone", &der[..22]),
         ] {
             let why = parse(&format!("current:{}", encode(bytes))).expect_err(what);
-            assert!(why.contains("not an ML-DSA-87 public key"), "{what}: {why}");
+            assert!(
+                why.contains("not an ML-DSA-87 public key"),
+                "{what}: the refusal does not say the key is not an ML-DSA-87 public key"
+            );
         }
         let mut long = der.clone();
         long.push(0);
         let why = parse(&format!("current:{}", encode(&long))).expect_err("one byte long");
-        assert!(why.contains("not an ML-DSA-87 public key"), "{why}");
+        assert!(
+            why.contains("not an ML-DSA-87 public key"),
+            "the refusal does not say the key is not an ML-DSA-87 public key"
+        );
     }
 
     #[test]
@@ -269,7 +274,7 @@ mod tests {
             let why = parse(&format!("current:{}", encode(&bad))).expect_err("bad prefix");
             assert!(
                 why.contains("not an ML-DSA-87 public key"),
-                "prefix byte {index}: {why}"
+                "prefix byte {index}: the refusal does not say the key is not an ML-DSA-87 public key"
             );
         }
     }
@@ -302,12 +307,12 @@ mod tests {
     fn an_ed25519_minisign_key_is_refused() {
         let minisign = Signer::new().public_key_base64();
         let parsed = parse(&format!("current:{minisign}"));
-        assert!(
-            parsed.is_err(),
-            "an Ed25519 minisign key must be refused: {parsed:?}"
-        );
+        assert!(parsed.is_err(), "an Ed25519 minisign key must be refused");
         let why = parsed.err().unwrap_or_default();
-        assert!(why.contains("not an ML-DSA-87 public key"), "{why}");
+        assert!(
+            why.contains("not an ML-DSA-87 public key"),
+            "the refusal does not say the key is not an ML-DSA-87 public key"
+        );
     }
 
     #[test]
@@ -319,7 +324,10 @@ mod tests {
             "current:RWQ=",
         ] {
             let why = parse(bad).expect_err(bad);
-            assert!(why.contains("not an ML-DSA-87 public key"), "{bad}: {why}");
+            assert!(
+                why.contains("not an ML-DSA-87 public key"),
+                "{bad}: the refusal does not say the key is not an ML-DSA-87 public key"
+            );
         }
     }
 
