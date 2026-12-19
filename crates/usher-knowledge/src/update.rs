@@ -565,6 +565,50 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_line_with_surrounding_whitespace_is_refused() {
+        let signer = MlDsaSigner::new();
+        let file = with_sequence(2);
+        let keys = trusting(&signer, None);
+        let canonical = signer.sign(file.as_bytes());
+        let lines: Vec<&str> = canonical.lines().collect();
+        let (header, id, body) = (lines[0], lines[1], lines[2]);
+        let cases = [
+            (
+                "a space before the signature",
+                format!("{header}\n{id}\n {body}\n"),
+            ),
+            (
+                "a space after the signature",
+                format!("{header}\n{id}\n{body} \n"),
+            ),
+            (
+                "a tab after the signature",
+                format!("{header}\n{id}\n{body}\t\n"),
+            ),
+            (
+                "a space before the key id",
+                format!("{header}\n {id}\n{body}\n"),
+            ),
+            (
+                "a space after the key id",
+                format!("{header}\n{id} \n{body}\n"),
+            ),
+            (
+                "a space after the header",
+                format!("{header} \n{id}\n{body}\n"),
+            ),
+        ];
+        for (what, bad) in cases {
+            let mut knowledge = held();
+            let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
+            assert!(
+                err.status().contains(NOT_A_SIGNATURE),
+                "{what}: the file was not refused as a malformed signature file"
+            );
+        }
+    }
+
+    #[test]
     fn a_build_with_no_trusted_keys_accepts_nothing() {
         let signer = MlDsaSigner::new();
         let file = with_sequence(2);

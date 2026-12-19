@@ -275,6 +275,30 @@ mod tests {
     }
 
     #[test]
+    fn a_key_with_surrounding_whitespace_is_refused() {
+        let good = key();
+        for (what, text) in [
+            ("a leading space", format!(" {good}")),
+            ("a trailing space", format!("{good} ")),
+            ("a trailing newline", format!("{good}\n")),
+            ("a trailing tab", format!("{good}\t")),
+        ] {
+            assert!(
+                decode_key(&text).is_err(),
+                "{what}: the key reader accepted it"
+            );
+        }
+        assert!(
+            decode_key(&good).is_ok(),
+            "the same key without whitespace is read"
+        );
+        assert!(
+            parse(&format!("current: {good}")).is_err(),
+            "a space after the role colon was accepted"
+        );
+    }
+
+    #[test]
     fn an_ed25519_minisign_key_is_refused() {
         let minisign = Signer::new().public_key_base64();
         let parsed = parse(&format!("current:{minisign}"));
