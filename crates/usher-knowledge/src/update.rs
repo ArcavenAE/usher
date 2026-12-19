@@ -511,10 +511,18 @@ mod tests {
 
     #[test]
     fn an_uppercase_key_id_is_refused() {
-        let signer = MlDsaSigner::new();
+        // Seed whose key id is sixteen decimal digits, so uppercasing changes nothing.
+        let mut seed = [0u8; 32];
+        seed[..2].copy_from_slice(&[0xc2, 0x04]);
+        let signer = MlDsaSigner::from_seed(seed);
         let file = with_sequence(2);
         let raw = signer.sign_raw(file.as_bytes(), "usher-knowledge-v1");
-        let upper = signer.signature_file(&signer.key_id_hex().to_uppercase(), &raw);
+        let id = signer.key_id_hex();
+        assert!(
+            id.to_uppercase() != id,
+            "the key id has no a-f digit, so uppercasing it changes nothing"
+        );
+        let upper = signer.signature_file(&id.to_uppercase(), &raw);
         let mut knowledge = held();
         let err = refused(
             &mut knowledge,
