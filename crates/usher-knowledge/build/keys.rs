@@ -109,6 +109,9 @@ pub fn parse(list: &str) -> Result<Vec<Entry>, String> {
     }
     let mut entries: Vec<Entry> = Vec::new();
     for raw in list.split(',') {
+        // Whitespace around a whole entry (after a comma, before a newline) is
+        // list syntax and is trimmed here on purpose. The key after the role
+        // colon is not trimmed: `decode_key` reads it strictly.
         let item = raw.trim();
         let (role, key) = item.split_once(':').ok_or_else(|| {
             format!("entry `{item}` needs the form `current:<base64>` or `next:<base64>`")
