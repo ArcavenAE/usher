@@ -15,7 +15,7 @@ use usher_cli::{
 use usher_core::SystemRoot;
 use usher_knowledge::{Knowledge, KnowledgeFile, Platform, TrustedKeys};
 use usher_store::Store;
-use usher_testkit::{NamedHome, RealHomeGuard, RealHomes, ScratchHome, Signer};
+use usher_testkit::{MlDsaSigner, NamedHome, RealHomeGuard, RealHomes, ScratchHome};
 
 const NOW: &str = "2026-11-20T12:00:00Z";
 
@@ -99,15 +99,11 @@ version_from = { launcher = "${HOME}/.local/bin/claude", rule = "symlink-target-
 
 /// Fixture knowledge goes through the signed update path, never in unsigned.
 fn signed(text: &str) -> Knowledge {
-    let signer = Signer::new();
+    let signer = MlDsaSigner::new();
     let trusted = TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys");
     let mut knowledge = Knowledge::embedded().expect("embedded");
     knowledge
-        .update(
-            text.as_bytes(),
-            &signer.sign(text.as_bytes(), "cli fixture"),
-            &trusted,
-        )
+        .update(text.as_bytes(), &signer.sign(text.as_bytes()), &trusted)
         .expect("a signed update is taken");
     knowledge
 }

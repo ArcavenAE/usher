@@ -4,14 +4,78 @@
 //! calls.
 //!
 //! The format is `current:<base64>,next:<base64>`: exactly one `current` key,
-//! at most one `next`, each a minisign public key as `minisign.pub` writes it
-//! on its second line. An empty value is an empty list.
+//! at most one `next`, each an ML-DSA-87 public key (FIPS 204) as standard
+//! padded base64 of its DER SubjectPublicKeyInfo, which is what
+//! `openssl pkey -pubout -outform DER` writes: a fixed 22-byte prefix and the
+//! 2592-byte key, 2614 bytes in all. An empty value is an empty list.
 
 // `build.rs` calls `parse` and `render`; the test build of the crate calls
 // `parse` only, so each side leaves something unused.
 #![allow(dead_code)]
 
-use minisign_verify::PublicKey;
+use fips204::{ml_dsa_87, traits::SerDes};
+
+/// The length of an ML-DSA-87 public key as FIPS 204 encodes it.
+pub const KEY_LEN: usize = ml_dsa_87::PK_LEN;
+
+/// The DER prefix of an ML-DSA-87 SubjectPublicKeyInfo: a SEQUENCE of 2614
+/// bytes, the algorithm identifier with OID 2.16.840.1.101.3.4.3.19, and a BIT
+/// STRING that holds the key.
+pub const SPKI_PREFIX: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+];
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Decodes standard padded base64, or `None` on any other input.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let bytes = text.as_bytes();
+    let last = bytes.len() / 4;
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let pad = chunk.iter().rev().take_while(|b| **b == b'=').count();
+        if pad > 2 || (pad > 0 && index + 1 != last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            let value = if i >= 4 - pad {
+                0
+            } else {
+                u32::try_from(ALPHABET.iter().position(|a| a == b)?).ok()?
+            };
+            n = (n << 6) | value;
+        }
+        let triple = n.to_be_bytes();
+        out.extend_from_slice(&triple[1..4 - pad]);
+    }
+    Some(out)
+}
+
+/// The 2592-byte public key inside a base64 DER SubjectPublicKeyInfo, or why
+/// the text is not one.
+pub fn decode_key(base64: &str) -> Result<[u8; KEY_LEN], String> {
+    let der = base64_decode(base64).ok_or("the text is not standard padded base64")?;
+    if der.len() != SPKI_PREFIX.len() + KEY_LEN {
+        return Err(format!(
+            "it decodes to {} bytes, not {}",
+            der.len(),
+            SPKI_PREFIX.len() + KEY_LEN
+        ));
+    }
+    let (prefix, key) = der.split_at(SPKI_PREFIX.len());
+    if prefix != SPKI_PREFIX {
+        return Err("its DER prefix does not name ML-DSA-87".to_string());
+    }
+    let key: [u8; KEY_LEN] = key.try_into().map_err(|_| "its key length is wrong")?;
+    ml_dsa_87::PublicKey::try_from_bytes(key).map_err(str::to_string)?;
+    Ok(key)
+}
 
 /// Which slot a trusted key fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,9 +121,9 @@ pub fn parse(list: &str) -> Result<Vec<Entry>, String> {
             }
         };
         let key = key.trim();
-        PublicKey::from_base64(key).map_err(|why| {
+        decode_key(key).map_err(|why| {
             format!(
-                "the `{}` key is not a minisign public key: {why}",
+                "the `{}` key is not an ML-DSA-87 public key: {why}",
                 role.as_str()
             )
         })?;
@@ -102,7 +166,7 @@ pub fn check_release(
 /// The Rust source `build.rs` writes into `OUT_DIR`.
 pub fn render(entries: &[Entry]) -> String {
     let mut out =
-        String::from("/// Role and base64 minisign public key, from `USHER_TRUSTED_KEYS`.\n");
+        String::from("/// Role and base64 ML-DSA-87 public key, from `USHER_TRUSTED_KEYS`.\n");
     out.push_str("pub(crate) const TRUSTED_KEYS: &[(&str, &str)] = &[\n");
     for entry in entries {
         out.push_str(&format!(

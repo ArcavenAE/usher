@@ -1,20 +1,24 @@
 //! Signed knowledge updates (AD-12, FR-31).
 //!
-//! An update is taken only when, in this order: its minisign signature
+//! An update is taken only when, in this order: its ML-DSA-87 signature
 //! verifies against a trusted key over the exact bytes received; the bytes
 //! parse and pass the structural check; and its sequence number is higher than
 //! the one in force. Any failure leaves the knowledge in use unchanged and
 //! says why. Nothing here fetches or writes: the caller supplies the bytes.
 
-use minisign_verify::{Error as VerifyError, Signature};
+use fips204::{
+    ml_dsa_87,
+    traits::{SerDes, Verifier},
+};
 use usher_core::UsherError;
 
+use crate::build_keys::base64_decode;
 use crate::schema::{KnowledgeFile, KnowledgeVersion};
-use crate::trust::{TrustedKeys, key_id_of_signature};
+use crate::trust::TrustedKeys;
 
 pub(crate) const STEP: &str = "update harness knowledge";
 pub(crate) const SIGNATURE_UTF8_CHECK: &str = "read the signature as UTF-8 text";
-pub(crate) const KEEP_SIGNING: &str = "usher keeps using the knowledge it has; obtain the update again, signed with minisign's default mode by a trusted key";
+pub(crate) const KEEP_SIGNING: &str = "usher keeps using the knowledge it has; obtain the update again, signed with ML-DSA-87 under the context usher-knowledge-v1 by a trusted key";
 const KEEP_FILE: &str = "usher keeps using the knowledge it has; publish a corrected knowledge file with a higher sequence number and sign it again";
 
 fn fail(
@@ -44,8 +48,8 @@ impl Knowledge {
         &self.current
     }
 
-    /// Takes `file` as the new knowledge if `signature_file` (a minisign
-    /// signature) verifies under `trusted` and its sequence is higher.
+    /// Takes `file` as the new knowledge if `signature_file` (an ML-DSA-87
+    /// signature file) verifies under `trusted` and its sequence is higher.
     ///
     /// On any error `self` is unchanged. On success returns the new version.
     pub fn update(
@@ -75,16 +79,66 @@ impl Knowledge {
     }
 }
 
+/// The context string a knowledge signature is made under (FIPS 204 pure mode).
+const CONTEXT: &[u8] = b"usher-knowledge-v1";
+
+/// The first line of a signature file.
+const SIGNATURE_HEADER: &str = "usher-sig-v1 ML-DSA-87";
+
+/// A signature file read: the key id it names and the raw signature.
+struct SignatureFile {
+    key_id: String,
+    signature: [u8; ml_dsa_87::SIG_LEN],
+}
+
+/// Reads a signature file: exactly three lines, each ended by one LF (the last
+/// too, with nothing after it and no CR): the header, the key id as 16
+/// lowercase hex digits, and the base64 of the 4627-byte signature.
+fn read_signature_file(text: &str) -> Result<SignatureFile, String> {
+    let body = text
+        .strip_suffix('\n')
+        .ok_or("it does not end with a newline")?;
+    if body.contains('\r') {
+        return Err("it has a carriage return".to_string());
+    }
+    let lines: Vec<&str> = body.split('\n').collect();
+    let [header, key_id, signature] = lines[..] else {
+        return Err(format!("it has {} lines, not 3", lines.len()));
+    };
+    if header != SIGNATURE_HEADER {
+        return Err(format!("its first line is not `{SIGNATURE_HEADER}`"));
+    }
+    if key_id.len() != 16
+        || !key_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("its key id is not 16 lowercase hex digits".to_string());
+    }
+    let bytes = base64_decode(signature).ok_or("its signature is not base64")?;
+    let signature: [u8; ml_dsa_87::SIG_LEN] = bytes.as_slice().try_into().map_err(|_| {
+        format!(
+            "its signature is {} bytes, not {}",
+            bytes.len(),
+            ml_dsa_87::SIG_LEN
+        )
+    })?;
+    Ok(SignatureFile {
+        key_id: key_id.to_string(),
+        signature,
+    })
+}
+
 fn verify_signature(
     file: &[u8],
     signature_file: &str,
     trusted: &TrustedKeys,
 ) -> Result<(), UsherError> {
-    const CHECK: &str = "verify the update's minisign signature";
-    let signature = Signature::decode(signature_file).map_err(|why| {
+    const CHECK: &str = "verify the update's ML-DSA-87 signature";
+    let signature = read_signature_file(signature_file).map_err(|why| {
         fail(
             CHECK,
-            format!("the signature file is not a minisign signature: {why}"),
+            format!("the signature file is not an ML-DSA-87 signature file: {why}"),
             KEEP_SIGNING,
         )
     })?;
@@ -95,34 +149,29 @@ fn verify_signature(
             "rebuild usher with USHER_TRUSTED_KEYS set, or keep the knowledge built into this release",
         ));
     }
-    let mut key_matched_but_failed = None;
-    for trusted_key in trusted.keys() {
-        // Prehashed only: `allow_legacy` is never set in production.
-        match trusted_key.key.verify(file, &signature, false) {
-            Ok(()) => return Ok(()),
-            Err(VerifyError::UnexpectedKeyId) => {}
-            Err(why) => key_matched_but_failed = Some((trusted_key.role, why)),
-        }
-    }
-    match key_matched_but_failed {
-        Some((role, VerifyError::UnexpectedAlgorithm)) => Err(fail(
-            CHECK,
-            format!("the `{role}` key signed in legacy (Ed) mode, which usher does not accept"),
-            KEEP_SIGNING,
-        )),
-        Some((role, why)) => Err(fail(
-            CHECK,
-            format!("the signature does not match the file under the `{role}` key: {why}"),
-            KEEP_SIGNING,
-        )),
-        None => Err(fail(
+    let Some(trusted_key) = trusted.keys().iter().find(|k| k.id == signature.key_id) else {
+        return Err(fail(
             CHECK,
             format!(
                 "signed by key {}, which is not in the trusted list",
-                key_id_of_signature(signature_file)
+                signature.key_id
             ),
             KEEP_SIGNING,
-        )),
+        ));
+    };
+    let role = trusted_key.role;
+    let mismatch = || {
+        fail(
+            CHECK,
+            format!("the signature does not match the file under the `{role}` key"),
+            KEEP_SIGNING,
+        )
+    };
+    let key = ml_dsa_87::PublicKey::try_from_bytes(trusted_key.key).map_err(|_| mismatch())?;
+    if key.verify(file, &signature.signature, CONTEXT) {
+        Ok(())
+    } else {
+        Err(mismatch())
     }
 }
 

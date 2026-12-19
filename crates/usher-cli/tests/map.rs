@@ -11,7 +11,7 @@ use usher_cli::{InventoryEnv, LaunchEnvironment, inventory, map, map_with, run};
 use usher_core::{ReadingStatus, SystemRoot};
 use usher_knowledge::{Knowledge, Platform, TrustedKeys};
 use usher_store::Store;
-use usher_testkit::{NamedHome, RealHomeGuard, RealHomes, ScratchHome, Signer};
+use usher_testkit::{MlDsaSigner, NamedHome, RealHomeGuard, RealHomes, ScratchHome};
 
 const NOW: &str = "2026-11-20T12:00:00Z";
 
@@ -592,15 +592,11 @@ fn a_map_changes_no_harness_home_and_no_managed_directory() {
 
 /// Fixture knowledge goes through the signed update path, never in unsigned.
 fn signed(text: &str) -> Knowledge {
-    let signer = Signer::new();
+    let signer = MlDsaSigner::new();
     let trusted = TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys");
     let mut knowledge = Knowledge::embedded().expect("embedded");
     knowledge
-        .update(
-            text.as_bytes(),
-            &signer.sign(text.as_bytes(), "map fixture"),
-            &trusted,
-        )
+        .update(text.as_bytes(), &signer.sign(text.as_bytes()), &trusted)
         .expect("a signed update is taken");
     knowledge
 }
