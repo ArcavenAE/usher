@@ -53,6 +53,7 @@ expect() { # expect <pass|fail> <description> [text the output must contain]
 mkdir -p "$scratch/ws" "$scratch/vendor"
 stub vendor blake2
 stub vendor ed25519-dalek
+stub vendor ml-dsa
 stub member usher-testkit blake2:vendor
 stub member clean
 
@@ -72,6 +73,22 @@ expect fail "a normal dependency on usher-probes still fails" "shipper reaches"
 stub member bad blake2:vendor
 workspace usher-testkit clean bad
 expect fail "a member with a signing crate as a normal dependency fails" "bad reaches"
+
+# ml-dsa is the ML-DSA-87 test signer's crate (I-1273). usher-testkit may carry
+# it, and a shipping crate that reaches it must fail like one that reaches
+# blake2 or ed25519-dalek.
+stub member usher-testkit ml-dsa:vendor
+workspace usher-testkit clean
+expect pass "usher-testkit may carry the ml-dsa test signer crate"
+stub member usher-testkit blake2:vendor
+
+stub member mlbad ml-dsa:vendor
+workspace usher-testkit clean mlbad
+expect fail "a member with ml-dsa as a normal dependency fails" "mlbad reaches"
+
+stub member mlvia mlbad:member
+workspace usher-testkit clean mlbad mlvia
+expect fail "ml-dsa reached through another crate fails" "mlvia reaches"
 
 stub member deep ed25519-dalek:vendor
 stub member via deep:member

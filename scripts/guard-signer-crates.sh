@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Fails if ed25519-dalek or blake2 is reachable from a shipping build, or if a
-# shipping member enables the test-seam feature of any crate.
+# Fails if ed25519-dalek, blake2 or ml-dsa is reachable from a shipping build,
+# or if a shipping member enables the test-seam feature of any crate.
 #
-# usher-testkit carries both crates for its test signer, and usher-probes
-# reaches them through it. Every other workspace member, found from
-# `cargo metadata` so a new crate is covered without an edit, must show neither
-# in `cargo tree -e normal,build`. The same members must not turn on
-# `test-seam`, by a normal dependency or by a feature of their own: the tree is
+# usher-testkit carries these crates for its test signers (ml-dsa for the
+# ML-DSA-87 signer of I-1273), and usher-probes reaches them through it. Every
+# other workspace member, found from `cargo metadata` so a new crate is covered
+# without an edit, must show none of them in `cargo tree -e normal,build`. The
+# same members must not turn on `test-seam`, by a normal dependency or by a feature of their own: the tree is
 # read with all features and without dev-dependencies, and only the declaring
 # crate's own line (the first line of its own tree) is exempt. A manifest scan,
 # read from `cargo metadata` over every package, usher-testkit included, adds
@@ -68,7 +68,7 @@ while IFS= read -r member; do
     status=1
     continue
   fi
-  if hits="$(printf '%s\n' "$tree" | grep -E '^(ed25519-dalek|blake2) v')"; then
+  if hits="$(printf '%s\n' "$tree" | grep -E '^(ed25519-dalek|blake2|ml-dsa) v')"; then
     echo "guard: ${member} reaches a test-only signing crate:" >&2
     printf '%s\n' "$hits" >&2
     status=1

@@ -11,7 +11,7 @@ use usher_cli::{InventoryEnv, LaunchEnvironment, inventory, inventory_with};
 use usher_core::SystemRoot;
 use usher_knowledge::{Knowledge, Platform, TrustedKeys};
 use usher_store::{SeatRow, Store};
-use usher_testkit::{ScratchHome, Signer};
+use usher_testkit::{MlDsaSigner, ScratchHome};
 
 const FIXTURE: &str = r#"
 schema_version = 6
@@ -137,16 +137,12 @@ impl Rig {
     }
 
     fn fixture_run(&self, env: &InventoryEnv) -> String {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let trusted = TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys");
         let mut knowledge = Knowledge::embedded().expect("embedded");
         let text = format!("{FIXTURE}{LAUNCHER}");
         knowledge
-            .update(
-                text.as_bytes(),
-                &signer.sign(text.as_bytes(), "cli fixture"),
-                &trusted,
-            )
+            .update(text.as_bytes(), &signer.sign(text.as_bytes()), &trusted)
             .expect("a signed update");
         inventory_with(env, SystemRoot::at(self.system.clone()), &knowledge).expect("an inventory")
     }
