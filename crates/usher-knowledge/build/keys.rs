@@ -118,10 +118,35 @@ pub fn render(entries: &[Entry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use usher_testkit::Signer;
+    use usher_testkit::{MlDsaSigner, Signer};
 
+    /// A fresh ML-DSA-87 public key as the variable carries it: base64 of the DER
+    /// SubjectPublicKeyInfo.
     fn key() -> String {
-        Signer::new().public_key_base64()
+        MlDsaSigner::new().public_key_base64()
+    }
+
+    fn encode(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            let used = chunk.len() + 1;
+            for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+                out.push(if i < used {
+                    char::from(ALPHABET[((n >> shift) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        out
     }
 
     #[test]
@@ -131,13 +156,70 @@ mod tests {
     }
 
     #[test]
+    fn an_ml_dsa_87_key_is_accepted() {
+        let good = key();
+        let parsed = parse(&format!("current:{good}"));
+        assert!(
+            parsed.is_ok(),
+            "a DER SubjectPublicKeyInfo ML-DSA-87 key must parse: {parsed:?}"
+        );
+    }
+
+    #[test]
     fn current_and_next_parse_in_order() {
         let (current, next) = (key(), key());
-        let list = parse(&format!("current:{current}, next:{next}")).expect("valid");
+        let parsed = parse(&format!("current:{current}, next:{next}"));
+        assert!(parsed.is_ok(), "two ML-DSA-87 keys must parse: {parsed:?}");
+        let list = parsed.unwrap_or_default();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].role, Role::Current);
         assert_eq!(list[0].key, current);
         assert_eq!(list[1].role, Role::Next);
+    }
+
+    #[test]
+    fn a_key_of_the_wrong_length_is_refused() {
+        let der = MlDsaSigner::new().public_key_der();
+        for (what, bytes) in [
+            ("one byte short", &der[..der.len() - 1]),
+            ("the bare 2592-byte key", &der[22..]),
+            ("the prefix alone", &der[..22]),
+        ] {
+            let why = parse(&format!("current:{}", encode(bytes))).expect_err(what);
+            assert!(why.contains("not an ML-DSA-87 public key"), "{what}: {why}");
+        }
+        let mut long = der.clone();
+        long.push(0);
+        let why = parse(&format!("current:{}", encode(&long))).expect_err("one byte long");
+        assert!(why.contains("not an ML-DSA-87 public key"), "{why}");
+    }
+
+    #[test]
+    fn a_key_with_the_wrong_prefix_is_refused() {
+        let der = MlDsaSigner::new().public_key_der();
+        // Each prefix byte in turn: the length, the algorithm identifier and the
+        // OID (whose last byte is 0x13 for ML-DSA-87 and 0x12 for ML-DSA-65).
+        for index in 0..22 {
+            let mut bad = der.clone();
+            bad[index] ^= 0x01;
+            let why = parse(&format!("current:{}", encode(&bad))).expect_err("bad prefix");
+            assert!(
+                why.contains("not an ML-DSA-87 public key"),
+                "prefix byte {index}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ed25519_minisign_key_is_refused() {
+        let minisign = Signer::new().public_key_base64();
+        let parsed = parse(&format!("current:{minisign}"));
+        assert!(
+            parsed.is_err(),
+            "an Ed25519 minisign key must be refused: {parsed:?}"
+        );
+        let why = parsed.err().unwrap_or_default();
+        assert!(why.contains("not an ML-DSA-87 public key"), "{why}");
     }
 
     #[test]
@@ -149,7 +231,7 @@ mod tests {
             "current:RWQ=",
         ] {
             let why = parse(bad).expect_err(bad);
-            assert!(why.contains("not a minisign public key"), "{bad}: {why}");
+            assert!(why.contains("not an ML-DSA-87 public key"), "{bad}: {why}");
         }
     }
 
@@ -186,7 +268,8 @@ mod tests {
 
     #[test]
     fn a_release_build_needs_keys_and_refuses_the_test_feature() {
-        let keys = parse(&format!("current:{}", key())).expect("valid");
+        let keys = parse(&format!("current:{}", key())).unwrap_or_default();
+        assert!(!keys.is_empty(), "an ML-DSA-87 key must parse to one entry");
         assert!(check_release(true, false, &keys).is_ok());
         assert!(
             check_release(true, false, &[])
@@ -206,7 +289,12 @@ mod tests {
     #[test]
     fn the_generated_source_names_each_key() {
         let current = key();
-        let source = render(&parse(&format!("current:{current}")).expect("valid"));
+        let parsed = parse(&format!("current:{current}")).unwrap_or_default();
+        assert!(
+            !parsed.is_empty(),
+            "an ML-DSA-87 key must parse to one entry"
+        );
+        let source = render(&parsed);
         assert!(source.contains("TRUSTED_KEYS"));
         assert!(source.contains(&format!("(\"current\", \"{current}\")")));
         assert!(render(&[]).contains("&[\n];"));

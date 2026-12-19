@@ -129,9 +129,11 @@ fn verify_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use usher_testkit::Signer;
+    use usher_testkit::{MlDsaSigner, Signer};
 
     const SEED: &str = include_str!("../knowledge/harness-knowledge.toml");
+    const CHECK: &str = "verify the update's ML-DSA-87 signature";
+    const NOT_A_SIGNATURE: &str = "not an ML-DSA-87 signature file";
 
     /// The embedded content with its sequence line set to `sequence`, whatever
     /// number the seed carries.
@@ -155,23 +157,49 @@ mod tests {
         knowledge.current().version().sequence()
     }
 
-    fn trusting(current: &Signer, next: Option<&Signer>) -> TrustedKeys {
-        TrustedKeys::for_tests(
+    fn trusting(current: &MlDsaSigner, next: Option<&MlDsaSigner>) -> TrustedKeys {
+        let keys = TrustedKeys::for_tests(
             &current.public_key_base64(),
-            next.map(Signer::public_key_base64).as_deref(),
-        )
-        .expect("keys")
+            next.map(MlDsaSigner::public_key_base64).as_deref(),
+        );
+        assert!(
+            keys.is_ok(),
+            "an ML-DSA-87 public key must be trusted: {keys:?}"
+        );
+        keys.unwrap_or_default()
+    }
+
+    /// Takes the update, which must succeed, and returns the new sequence.
+    fn taken(knowledge: &mut Knowledge, file: &str, signature: &str, keys: &TrustedKeys) -> u64 {
+        let result = knowledge.update(file.as_bytes(), signature, keys);
+        assert!(result.is_ok(), "a valid signed update is taken: {result:?}");
+        sequence(knowledge)
+    }
+
+    /// Refuses the update, which must fail, leaves the knowledge at sequence 1,
+    /// and returns the error.
+    fn refused(
+        knowledge: &mut Knowledge,
+        file: &[u8],
+        signature: &str,
+        keys: &TrustedKeys,
+    ) -> UsherError {
+        let result = knowledge.update(file, signature, keys);
+        let err = result.expect_err("the update must be refused");
+        assert_eq!(sequence(knowledge), 1, "the old knowledge stays");
+        assert!(!err.next_action().is_empty());
+        err
     }
 
     #[test]
     fn a_valid_update_is_taken_and_its_version_reported() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = with_sequence(2);
         let mut knowledge = held();
         let version = knowledge
             .update(
                 file.as_bytes(),
-                &signer.sign(file.as_bytes(), "sequence 2"),
+                &signer.sign(file.as_bytes()),
                 &trusting(&signer, None),
             )
             .expect("accepted");
@@ -181,62 +209,74 @@ mod tests {
 
     #[test]
     fn a_list_read_the_way_the_build_script_writes_it_accepts_an_update() {
-        let (current, next) = (Signer::new(), Signer::new());
+        let (current, next) = (MlDsaSigner::new(), MlDsaSigner::new());
         let (current_key, next_key) = (current.public_key_base64(), next.public_key_base64());
-        let trusted = TrustedKeys::from_pairs(&[("current", &current_key), ("next", &next_key)])
-            .expect("pairs");
+        let trusted = TrustedKeys::from_pairs(&[("current", &current_key), ("next", &next_key)]);
+        assert!(trusted.is_ok(), "ML-DSA-87 pairs are read: {trusted:?}");
+        let trusted = trusted.unwrap_or_default();
         let file = with_sequence(2);
         let mut knowledge = held();
-        knowledge
-            .update(
-                file.as_bytes(),
-                &current.sign(file.as_bytes(), "sequence 2"),
-                &trusted,
-            )
-            .expect("accepted");
-        assert_eq!(sequence(&knowledge), 2);
+        let signature = current.sign(file.as_bytes());
+        assert_eq!(taken(&mut knowledge, &file, &signature, &trusted), 2);
     }
 
     #[test]
     fn a_next_key_signature_is_accepted() {
-        let (current, next) = (Signer::new(), Signer::new());
+        let (current, next) = (MlDsaSigner::new(), MlDsaSigner::new());
         let file = with_sequence(2);
         let mut knowledge = held();
-        knowledge
-            .update(
-                file.as_bytes(),
-                &next.sign(file.as_bytes(), "sequence 2"),
-                &trusting(&current, Some(&next)),
-            )
-            .expect("accepted");
-        assert_eq!(sequence(&knowledge), 2);
+        let signature = next.sign(file.as_bytes());
+        let keys = trusting(&current, Some(&next));
+        assert_eq!(taken(&mut knowledge, &file, &signature, &keys), 2);
     }
 
     #[test]
     fn a_changed_byte_is_rejected_and_the_old_knowledge_stays() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = with_sequence(2);
-        let signature = signer.sign(file.as_bytes(), "sequence 2");
+        let signature = signer.sign(file.as_bytes());
         let tampered = file.replace("goose", "g00se");
         let mut knowledge = held();
-        let err = knowledge
-            .update(tampered.as_bytes(), &signature, &trusting(&signer, None))
-            .expect_err("bad signature");
-        assert_eq!(err.check(), "verify the update's minisign signature");
+        let err = refused(
+            &mut knowledge,
+            tampered.as_bytes(),
+            &signature,
+            &trusting(&signer, None),
+        );
+        assert_eq!(err.check(), CHECK);
         assert!(err.status().contains("does not match"), "{}", err.status());
-        assert!(!err.next_action().is_empty());
-        assert_eq!(sequence(&knowledge), 1);
+    }
+
+    #[test]
+    fn a_signature_under_another_context_is_rejected() {
+        let signer = MlDsaSigner::new();
+        let file = with_sequence(2);
+        let keys = trusting(&signer, None);
+        for context in ["usher-knowledge-v2", "usher-knowledge", ""] {
+            let signature = signer.sign_with_context(file.as_bytes(), context);
+            let mut knowledge = held();
+            let err = refused(&mut knowledge, file.as_bytes(), &signature, &keys);
+            assert_eq!(err.check(), CHECK, "context `{context}`");
+            assert!(
+                err.status().contains("does not match"),
+                "context `{context}`: {}",
+                err.status()
+            );
+        }
     }
 
     #[test]
     fn a_key_outside_the_list_is_rejected_and_named() {
-        let (trusted, stranger) = (Signer::new(), Signer::new());
+        let (trusted, stranger) = (MlDsaSigner::new(), MlDsaSigner::new());
         let file = with_sequence(2);
-        let signature = stranger.sign(file.as_bytes(), "sequence 2");
+        let signature = stranger.sign(file.as_bytes());
         let mut knowledge = held();
-        let err = knowledge
-            .update(file.as_bytes(), &signature, &trusting(&trusted, None))
-            .expect_err("unknown key");
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &signature,
+            &trusting(&trusted, None),
+        );
         assert!(
             err.status().contains("not in the trusted list"),
             "{}",
@@ -247,45 +287,41 @@ mod tests {
             "{}",
             err.status()
         );
-        assert_eq!(sequence(&knowledge), 1);
     }
 
     #[test]
     fn a_dropped_key_is_revoked() {
-        let (old, current) = (Signer::new(), Signer::new());
+        let (old, current) = (MlDsaSigner::new(), MlDsaSigner::new());
         let file = with_sequence(2);
         let mut knowledge = held();
-        let err = knowledge
-            .update(
-                file.as_bytes(),
-                &old.sign(file.as_bytes(), "sequence 2"),
-                &trusting(&current, None),
-            )
-            .expect_err("revoked");
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &old.sign(file.as_bytes()),
+            &trusting(&current, None),
+        );
         assert!(err.status().contains("not in the trusted list"));
     }
 
     #[test]
     fn an_equal_or_lower_sequence_is_rejected() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let trusted = trusting(&signer, None);
         let mut knowledge = held();
         let three = with_sequence(3);
-        knowledge
-            .update(
-                three.as_bytes(),
-                &signer.sign(three.as_bytes(), "three"),
-                &trusted,
-            )
-            .expect("accepted");
+        assert_eq!(
+            taken(
+                &mut knowledge,
+                &three,
+                &signer.sign(three.as_bytes()),
+                &trusted
+            ),
+            3
+        );
         for sequence_number in [3, 2] {
             let file = with_sequence(sequence_number);
             let err = knowledge
-                .update(
-                    file.as_bytes(),
-                    &signer.sign(file.as_bytes(), "replay"),
-                    &trusted,
-                )
+                .update(file.as_bytes(), &signer.sign(file.as_bytes()), &trusted)
                 .expect_err("not higher");
             assert_eq!(err.check(), "check the update's sequence number");
             assert!(
@@ -300,96 +336,118 @@ mod tests {
 
     #[test]
     fn a_signed_file_that_breaks_the_schema_is_rejected() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = with_sequence(2).replace(
             "reference = { kind = \"vendor-docs\", locator = \"https://code.claude.com/docs/en/env-vars\" }\n",
             "",
         );
         let mut knowledge = held();
-        let err = knowledge
-            .update(
-                file.as_bytes(),
-                &signer.sign(file.as_bytes(), "sequence 2"),
-                &trusting(&signer, None),
-            )
-            .expect_err("structural check");
-        assert_ne!(err.check(), "verify the update's minisign signature");
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &signer.sign(file.as_bytes()),
+            &trusting(&signer, None),
+        );
+        assert_ne!(err.check(), CHECK);
         assert!(
             err.check().contains("claude-code.config-dir-variable"),
             "{}",
             err.check()
         );
-        assert_eq!(sequence(&knowledge), 1);
     }
 
     #[test]
     fn unsigned_garbage_reports_the_signature_not_a_parse_error() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let garbage = b"\xff\xfe not toml [[[";
         let mut knowledge = held();
-        let err = knowledge
-            .update(
-                garbage,
-                &signer.sign(b"something else", "x"),
-                &trusting(&signer, None),
-            )
-            .expect_err("bad signature");
-        assert_eq!(err.check(), "verify the update's minisign signature");
-        assert_eq!(sequence(&knowledge), 1);
+        let err = refused(
+            &mut knowledge,
+            garbage,
+            &signer.sign(b"something else"),
+            &trusting(&signer, None),
+        );
+        assert_eq!(err.check(), CHECK);
     }
 
     #[test]
-    fn a_legacy_ed_signature_is_rejected() {
-        let signer = Signer::new();
+    fn a_minisign_signature_file_is_rejected() {
+        let ml_dsa = MlDsaSigner::new();
         let file = with_sequence(2);
+        let minisign = Signer::new().sign(file.as_bytes(), "sequence 2");
         let mut knowledge = held();
-        let err = knowledge
-            .update(
-                file.as_bytes(),
-                &signer.sign_legacy(file.as_bytes(), "sequence 2"),
-                &trusting(&signer, None),
-            )
-            .expect_err("legacy");
-        assert!(
-            err.status().contains("legacy (Ed) mode"),
-            "{}",
-            err.status()
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &minisign,
+            &trusting(&ml_dsa, None),
         );
-        assert_eq!(sequence(&knowledge), 1);
+        assert!(err.status().contains(NOT_A_SIGNATURE), "{}", err.status());
     }
 
     #[test]
     fn a_malformed_signature_is_rejected() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = with_sequence(2);
-        for bad in ["", "not a signature", "untrusted comment: x\nAAAA\n"] {
+        let keys = trusting(&signer, None);
+        let id = signer.key_id_hex();
+        let raw = signer.sign_raw(file.as_bytes(), "usher-knowledge-v1");
+        let good = signer.signature_file(&id, &raw);
+        let lines: Vec<&str> = good.lines().collect();
+        let (algorithm, body) = (lines[0], lines[2]);
+        let short = signer.signature_file(&id, &raw[..raw.len() - 1]);
+        let long = signer.signature_file(&id, &[raw.clone(), vec![0]].concat());
+        let cases = [
+            ("empty", String::new()),
+            ("prose", "not a signature".to_string()),
+            (
+                "wrong algorithm line",
+                format!("usher-sig-v1 ML-DSA-65\n{id}\n{body}\n"),
+            ),
+            (
+                "wrong version",
+                format!("usher-sig-v2 ML-DSA-87\n{id}\n{body}\n"),
+            ),
+            ("two lines", format!("{algorithm}\n{body}\n")),
+            ("four lines", format!("{good}extra\n")),
+            (
+                "key id too short",
+                format!("{algorithm}\n{}\n{body}\n", &id[..14]),
+            ),
+            (
+                "key id not hex",
+                format!("{algorithm}\n{}\n{body}\n", "zz".repeat(8)),
+            ),
+            (
+                "signature not base64",
+                format!("{algorithm}\n{id}\nnot*base64!\n"),
+            ),
+            ("signature one byte short", short),
+            ("signature one byte long", long),
+        ];
+        for (what, bad) in cases {
             let mut knowledge = held();
-            let err = knowledge
-                .update(file.as_bytes(), bad, &trusting(&signer, None))
-                .expect_err(bad);
+            let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
             assert!(
-                err.status().contains("not a minisign signature"),
-                "{bad}: {}",
+                err.status().contains(NOT_A_SIGNATURE),
+                "{what}: {}",
                 err.status()
             );
-            assert_eq!(sequence(&knowledge), 1);
         }
     }
 
     #[test]
     fn a_build_with_no_trusted_keys_accepts_nothing() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = with_sequence(2);
         let mut knowledge = held();
-        let err = knowledge
-            .update(
-                file.as_bytes(),
-                &signer.sign(file.as_bytes(), "sequence 2"),
-                &TrustedKeys::default(),
-            )
-            .expect_err("no keys");
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &signer.sign(file.as_bytes()),
+            &TrustedKeys::default(),
+        );
         assert_eq!(err.status(), "this build trusts no keys");
         assert!(err.next_action().contains("USHER_TRUSTED_KEYS"));
-        assert_eq!(sequence(&knowledge), 1);
     }
 }
