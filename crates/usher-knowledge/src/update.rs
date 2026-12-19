@@ -437,6 +437,81 @@ mod tests {
     }
 
     #[test]
+    fn the_key_id_line_decides_which_key_the_signature_is_read_under() {
+        let (current, next, stranger) =
+            (MlDsaSigner::new(), MlDsaSigner::new(), MlDsaSigner::new());
+        let file = with_sequence(2);
+        let keys = trusting(&current, Some(&next));
+        let raw = current.sign_raw(file.as_bytes(), "usher-knowledge-v1");
+        // The current key signed, but the id line names the other trusted key.
+        let names_next = current.signature_file(&next.key_id_hex(), &raw);
+        let mut knowledge = held();
+        let err = refused(&mut knowledge, file.as_bytes(), &names_next, &keys);
+        assert!(err.status().contains("does not match"), "{}", err.status());
+        // The id line names a key that is not trusted at all.
+        let names_stranger = current.signature_file(&stranger.key_id_hex(), &raw);
+        let mut knowledge = held();
+        let err = refused(&mut knowledge, file.as_bytes(), &names_stranger, &keys);
+        assert!(
+            err.status().contains("not in the trusted list"),
+            "{}",
+            err.status()
+        );
+        assert!(
+            err.status().contains(&stranger.key_id_hex()),
+            "{}",
+            err.status()
+        );
+    }
+
+    #[test]
+    fn an_uppercase_key_id_is_refused() {
+        let signer = MlDsaSigner::new();
+        let file = with_sequence(2);
+        let raw = signer.sign_raw(file.as_bytes(), "usher-knowledge-v1");
+        let upper = signer.signature_file(&signer.key_id_hex().to_uppercase(), &raw);
+        let mut knowledge = held();
+        let err = refused(
+            &mut knowledge,
+            file.as_bytes(),
+            &upper,
+            &trusting(&signer, None),
+        );
+        assert!(err.status().contains(NOT_A_SIGNATURE), "{}", err.status());
+    }
+
+    /// The pinned byte form: three lines, each ended by one LF (0x0A), the last
+    /// included, and nothing after it. A CR, a missing final LF or any extra
+    /// blank line makes the file malformed.
+    #[test]
+    fn the_signature_file_is_three_lf_lines_with_one_final_newline() {
+        let signer = MlDsaSigner::new();
+        let file = with_sequence(2);
+        let keys = trusting(&signer, None);
+        let canonical = signer.sign(file.as_bytes());
+        assert!(canonical.ends_with('\n') && !canonical.contains('\r'));
+        let mut knowledge = held();
+        assert_eq!(taken(&mut knowledge, &file, &canonical, &keys), 2);
+        let without_final = canonical.trim_end_matches('\n').to_string();
+        let crlf = canonical.replace('\n', "\r\n");
+        let cases = [
+            ("no final newline", without_final),
+            ("CRLF line ends", crlf),
+            ("a blank line at the end", format!("{canonical}\n")),
+            ("a blank line at the start", format!("\n{canonical}")),
+        ];
+        for (what, bad) in cases {
+            let mut knowledge = held();
+            let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
+            assert!(
+                err.status().contains(NOT_A_SIGNATURE),
+                "{what}: {}",
+                err.status()
+            );
+        }
+    }
+
+    #[test]
     fn a_build_with_no_trusted_keys_accepts_nothing() {
         let signer = MlDsaSigner::new();
         let file = with_sequence(2);
