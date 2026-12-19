@@ -129,6 +129,8 @@ jobs:
         run: scripts/test-release-verify.sh
       - name: Test that a failed release step publishes nothing
         run: scripts/test-release-publish.sh
+      - name: Test the release keys gate
+        run: scripts/test-release-keys-gate.sh
       - name: Keep test-only signing crates out of shipping crates
         # usher-testkit carries ed25519-dalek and blake2 for the test signer. No
         # other workspace member may reach them (Story 1.4, director ruling).
@@ -193,10 +195,25 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+  # While USHER_TRUSTED_KEYS is unset the release build would fail on every push
+  # to main, so it is skipped and this job says why (I-1273).
+  release-keys-notice:
+    name: Release skipped (no trusted keys)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Say why no release is built
+        run: echo "::notice title=Release skipped::USHER_TRUSTED_KEYS is not set, so no release is built (I-1273)."
+
   build-release:
     name: Build (${{ matrix.target }})
     needs: [fmt, clippy, test, deny, mint-version]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS != ''
     strategy:
       matrix:
         include:
