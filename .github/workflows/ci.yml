@@ -129,6 +129,8 @@ jobs:
         run: scripts/test-release-verify.sh
       - name: Test that a failed release step publishes nothing
         run: scripts/test-release-publish.sh
+      - name: Test the release keys gate
+        run: scripts/test-release-keys-gate.sh
       - name: Keep test-only signing crates out of shipping crates
         # usher-testkit carries ed25519-dalek and blake2 for the test signer. No
         # other workspace member may reach them (Story 1.4, director ruling).
