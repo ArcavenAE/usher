@@ -203,6 +203,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
       - name: Say why no release is built
         run: echo "::notice title=Release skipped::USHER_TRUSTED_KEYS is not set, so no release is built (I-1273)."
 
