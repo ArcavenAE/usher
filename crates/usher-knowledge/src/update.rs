@@ -511,9 +511,9 @@ mod tests {
 
     #[test]
     fn an_uppercase_key_id_is_refused() {
-        // Seed whose key id is sixteen decimal digits, so uppercasing changes nothing.
-        let mut seed = [0u8; 32];
-        seed[..2].copy_from_slice(&[0xc2, 0x04]);
+        // Fixed seed whose key id has an a-f digit, so uppercasing changes it. A
+        // random signer has an all-digit id about once in 1845 runs.
+        let seed = [0u8; 32];
         let signer = MlDsaSigner::from_seed(seed);
         let file = with_sequence(2);
         let raw = signer.sign_raw(file.as_bytes(), "usher-knowledge-v1");
