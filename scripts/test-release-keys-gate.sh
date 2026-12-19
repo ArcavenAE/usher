@@ -51,6 +51,7 @@ check "key set, pull_request: build-release is skipped" "$(runs build-release x 
 check "key set, pull_request: release-keys-notice is skipped" "$(runs release-keys-notice x pull_request refs/pull/1/merge)" 0
 check "key unset, pull_request: release-keys-notice is skipped" "$(runs release-keys-notice "" pull_request refs/pull/1/merge)" 0
 check "key set, push to a branch: build-release is skipped" "$(runs build-release x push refs/heads/topic)" 0
+check "key unset, push to a branch: release-keys-notice is skipped" "$(runs release-keys-notice "" push refs/heads/topic)" 0
 check "key set, push to a branch: release-keys-notice is skipped" "$(runs release-keys-notice x push refs/heads/topic)" 0
 
 notice="$(yq -r '.jobs."release-keys-notice".steps[].run // ""' "$ci")"
