@@ -49,6 +49,7 @@ check "key set: release-keys-notice is skipped" "$(runs release-keys-notice x)" 
 # pull request or a push to another branch builds no release and prints no notice.
 check "key set, pull_request: build-release is skipped" "$(runs build-release x pull_request refs/pull/1/merge)" 0
 check "key set, pull_request: release-keys-notice is skipped" "$(runs release-keys-notice x pull_request refs/pull/1/merge)" 0
+check "key unset, pull_request: release-keys-notice is skipped" "$(runs release-keys-notice "" pull_request refs/pull/1/merge)" 0
 check "key set, push to a branch: build-release is skipped" "$(runs build-release x push refs/heads/topic)" 0
 check "key set, push to a branch: release-keys-notice is skipped" "$(runs release-keys-notice x push refs/heads/topic)" 0
 
