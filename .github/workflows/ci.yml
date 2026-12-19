@@ -195,10 +195,21 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+  # While USHER_TRUSTED_KEYS is unset the release build would fail on every push
+  # to main, so it is skipped and this job says why (I-1273).
+  release-keys-notice:
+    name: Release skipped (no trusted keys)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Say why no release is built
+        run: echo "::notice title=Release skipped::USHER_TRUSTED_KEYS is not set, so no release is built (I-1273)."
+
   build-release:
     name: Build (${{ matrix.target }})
     needs: [fmt, clippy, test, deny, mint-version]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS != ''
     strategy:
       matrix:
         include:
