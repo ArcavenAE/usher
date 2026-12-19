@@ -539,20 +539,36 @@ mod tests {
         assert_eq!(taken(&mut knowledge, &file, &canonical, &keys), 2);
         let without_final = canonical.trim_end_matches('\n').to_string();
         let crlf = canonical.replace('\n', "\r\n");
+        // Each case names the phrase the refusal must carry, so a CR is refused
+        // by the CR check itself and not merely by a later line check.
         let cases = [
-            ("no final newline", without_final),
-            ("CRLF line ends", crlf),
+            (
+                "no final newline",
+                without_final,
+                "does not end with a newline",
+            ),
+            ("CRLF line ends", crlf, "carriage return"),
             (
                 "a CR before the last newline only",
                 format!("{}\r\n", canonical.trim_end_matches('\n')),
+                "carriage return",
             ),
-            ("a blank line at the end", format!("{canonical}\n")),
-            ("a blank line at the start", format!("\n{canonical}")),
+            (
+                "a blank line at the end",
+                format!("{canonical}\n"),
+                "4 lines, not 3",
+            ),
+            (
+                "a blank line at the start",
+                format!("\n{canonical}"),
+                "4 lines, not 3",
+            ),
         ];
-        for (what, bad) in cases {
+        for (what, bad, phrase) in cases {
             let mut knowledge = held();
             let err = refused(&mut knowledge, file.as_bytes(), &bad, &keys);
             says(&err, NOT_A_SIGNATURE, what);
+            says(&err, phrase, what);
         }
     }
 

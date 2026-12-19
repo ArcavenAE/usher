@@ -279,6 +279,46 @@ mod tests {
         }
     }
 
+    /// The list syntax tolerates whitespace around each entry, so a value set
+    /// as `current:<key> , next:<key>` or with a trailing newline still parses.
+    /// The key itself is read strictly: whitespace after the role colon or
+    /// inside the key is refused.
+    #[test]
+    fn whitespace_around_an_entry_is_trimmed_and_inside_a_key_is_refused() {
+        let (current, next) = (key(), key());
+        for (what, list) in [
+            (
+                "spaces around the comma",
+                format!("current:{current} , next:{next}"),
+            ),
+            (
+                "a space after the comma",
+                format!("current:{current}, next:{next}"),
+            ),
+            ("a leading space", format!(" current:{current}")),
+            ("a trailing newline", format!("current:{current}\n")),
+        ] {
+            let parsed = parse(&list);
+            assert!(parsed.is_ok(), "{what}: the list was refused");
+        }
+        for (what, list) in [
+            (
+                "a space after the role colon",
+                format!("current: {current}"),
+            ),
+            (
+                "a space after the next colon",
+                format!("current:{current},next: {next}"),
+            ),
+            (
+                "a space inside the key",
+                format!("current:{} {}", &current[..8], &current[8..]),
+            ),
+        ] {
+            assert!(parse(&list).is_err(), "{what}: the list was accepted");
+        }
+    }
+
     #[test]
     fn a_key_with_surrounding_whitespace_is_refused() {
         let good = key();
