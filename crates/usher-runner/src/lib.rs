@@ -4,6 +4,11 @@
 //! It refuses any command outside the allowed invocations before it spawns, starts the
 //! child without a shell, and hands the child a cleared environment plus a named
 //! allowlist and the pairs the caller passes.
+//!
+//! Each command runs in its own process group under a time limit. Past the limit the
+//! group is killed. Because the group is not the terminal's, an interrupt typed at usher
+//! does not reach a running command, and a descendant that leaves the group is not
+//! stopped.
 
 #![forbid(unsafe_code)]
 // This crate is the one place that may name `std::process::Command`: the workspace
@@ -15,10 +20,18 @@
 )]
 
 use std::{
-    process::{Command, Stdio},
-    time::Duration,
+    io::Read,
+    os::unix::process::CommandExt,
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::{Pid, getpgrp},
+};
 use usher_core::{RunOutput, Runner, allowed_invocations};
 
 /// The names copied from the inherited environment into a child. Nothing else is.
@@ -98,26 +111,27 @@ pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub struct ProcessRunner {
     parent: Vec<(String, String)>,
+    limit: Duration,
 }
 
 impl ProcessRunner {
     /// A runner that copies the allowlisted names out of `parent`, the environment the
     /// caller names as inherited.
     pub fn with_parent_environment(parent: Vec<(String, String)>) -> Self {
-        Self { parent }
+        Self {
+            parent,
+            limit: QUERY_TIME_LIMIT,
+        }
     }
 
     /// The same runner with a different limit, so a test need not wait for the real one.
     pub fn with_time_limit(self, limit: Duration) -> Self {
-        // Red Gate stub: it answers wrongly on purpose.
-        let _ = limit;
-        self
+        Self { limit, ..self }
     }
 
     /// How long one query of this runner may take.
     pub fn time_limit(&self) -> Duration {
-        // Red Gate stub: it answers wrongly on purpose.
-        Duration::ZERO
+        self.limit
     }
 
     /// A runner whose inherited environment is this process's own. Only the allowlisted
@@ -155,16 +169,84 @@ impl Runner for ProcessRunner {
         }
         command.stdin(Stdio::null());
         command.stderr(Stdio::null());
-        let output = command
-            .output()
+        command.stdout(Stdio::piped());
+        // A group of its own, led by the child, so a timeout can stop what it started.
+        command.process_group(0);
+        let mut child = command
+            .spawn()
             .map_err(|e| format!("the command `{text}` could not start: {e}"))?;
-        let status = output
-            .status
+        let Some(pipe) = child.stdout.take() else {
+            stop(&mut child);
+            return Err(format!("the command `{text}` gave no standard output"));
+        };
+        let (status, stdout) = finish(&mut child, pipe, self.limit)
+            .map_err(|why| format!("the command `{text}` {why}"))?;
+        let status = status
             .code()
             .ok_or_else(|| format!("the command `{text}` ended without an exit status"))?;
         Ok(RunOutput {
             status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
         })
     }
+}
+
+/// Reads the child's standard output to its end and waits for it to exit, both within
+/// `limit`. Otherwise the child's group is stopped and the reason is returned.
+///
+/// The child is reaped only by the `try_wait` that finds it exited, so whenever
+/// [`stop`] is called here the child is not yet reaped and its group id is still its own.
+fn finish(
+    child: &mut Child,
+    mut pipe: ChildStdout,
+    limit: Duration,
+) -> Result<(ExitStatus, Vec<u8>), String> {
+    let deadline = Instant::now() + limit;
+    let (sender, receiver) = mpsc::channel();
+    // Not joined: a descendant that left the group could hold the pipe open for good.
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.read_to_end(&mut bytes).map(|_| bytes);
+        // The receiver is gone when the query has already timed out.
+        let _ = sender.send(read);
+    });
+    let timed_out = || format!("timed out after {limit:?}");
+    let stdout = match receiver.recv_timeout(limit) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => {
+            stop(child);
+            return Err(format!("output could not be read: {err}"));
+        }
+        Err(_) => {
+            stop(child);
+            return Err(timed_out());
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok((status, stdout)),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                stop(child);
+                return Err(timed_out());
+            }
+            Err(err) => return Err(format!("could not be waited for: {err}")),
+        }
+    }
+}
+
+/// Kills the child's process group and then reaps the child. It must be called only on a
+/// child not yet reaped.
+fn stop(child: &mut Child) {
+    // The group's id is the child's process id. 0 and 1 and usher's own group are never
+    // signalled.
+    if let Ok(id) = i32::try_from(child.id()) {
+        let group = Pid::from_raw(id);
+        if id > 1 && group != getpgrp() {
+            // An error means nothing in the group is left to signal.
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
