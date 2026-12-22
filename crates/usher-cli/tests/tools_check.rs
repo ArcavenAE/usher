@@ -322,6 +322,20 @@ fn a_config_value_other_than_on_or_off_is_an_error_and_nothing_runs() {
 }
 
 #[test]
+fn a_bad_environment_value_is_an_error_naming_it_and_nothing_runs() {
+    let rig = Rig::new();
+    rig.config("[tools]\nbehind_check = \"on\"\n");
+    let runner = FakeRunner::new(NONE_OUTDATED, "0.160.0");
+    let err = rig
+        .run_args(&["tools"], Some("sometimes"), &runner)
+        .expect_err("a value that is not on or off must be refused");
+    let shown = err.to_string();
+    assert!(shown.contains("USHER_BEHIND_CHECK"), "{shown}");
+    assert!(shown.contains("sometimes"), "{shown}");
+    assert!(runner.commands().is_empty(), "{:?}", runner.commands());
+}
+
+#[test]
 fn a_config_file_that_is_not_toml_is_an_error_naming_the_file() {
     let rig = Rig::new();
     let path = rig.config("[tools\n");
