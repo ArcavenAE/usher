@@ -1062,6 +1062,7 @@ dependencies = [
 name = "usher-runner"
 version = "0.0.0"
 dependencies = [
+ "nix",
  "usher-core",
  "usher-testkit",
 ]

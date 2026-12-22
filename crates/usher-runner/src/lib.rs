@@ -14,7 +14,10 @@
     reason = "usher-runner is the one production spawner"
 )]
 
-use std::process::{Command, Stdio};
+use std::{
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use usher_core::{RunOutput, Runner, allowed_invocations};
 
@@ -87,6 +90,10 @@ fn is_name(argument: &str) -> bool {
     !argument.is_empty() && !argument.starts_with('-')
 }
 
+/// How long one installer query may take (director's ruling under story 2.1). A chosen
+/// value, not a measured one. It is not a setting.
+pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(10);
+
 /// Runs allowed commands as child processes.
 #[derive(Debug, Clone)]
 pub struct ProcessRunner {
@@ -98,6 +105,19 @@ impl ProcessRunner {
     /// caller names as inherited.
     pub fn with_parent_environment(parent: Vec<(String, String)>) -> Self {
         Self { parent }
+    }
+
+    /// The same runner with a different limit, so a test need not wait for the real one.
+    pub fn with_time_limit(self, limit: Duration) -> Self {
+        // Red Gate stub: it answers wrongly on purpose.
+        let _ = limit;
+        self
+    }
+
+    /// How long one query of this runner may take.
+    pub fn time_limit(&self) -> Duration {
+        // Red Gate stub: it answers wrongly on purpose.
+        Duration::ZERO
     }
 
     /// A runner whose inherited environment is this process's own. Only the allowlisted

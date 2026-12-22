@@ -63,6 +63,15 @@ struct Outcome {
 /// Lays out a scratch brew and mise, runs the child with `extra` set, and returns the rows
 /// it printed and what the fake installers were asked.
 fn run_child(config: Option<&str>, extra: &[(&str, &str)]) -> Outcome {
+    run_child_with_mise(config, extra, None)
+}
+
+/// As [`run_child`], with `mise_body` as the fake `mise` script's body when given.
+fn run_child_with_mise(
+    config: Option<&str>,
+    extra: &[(&str, &str)],
+    mise_body: Option<&str>,
+) -> Outcome {
     let scratch = ScratchHome::new().expect("scratch");
     let root = scratch.root().to_path_buf();
     let brew = root.join("brew");
@@ -100,6 +109,9 @@ fn run_child(config: Option<&str>, extra: &[(&str, &str)]) -> Outcome {
         r#"{"formulae":[{"name":"block-goose-cli","current_version":"1.3.0"}]}"#,
     );
     script(&bin, "mise", &log, "0.160.0");
+    if let Some(body) = mise_body {
+        fs::write(bin.join("mise"), format!("#!/bin/sh\n{body}\n")).expect("script");
+    }
     if let Some(text) = config {
         fs::create_dir_all(root.join("state")).expect("state dir");
         fs::write(root.join("state/config.toml"), text).expect("config");
@@ -180,4 +192,22 @@ fn usher_tools_reads_the_switch_from_config_toml_in_the_state_directory() {
         outcome.rows
     );
     assert_eq!(outcome.asked, "");
+}
+
+/// The real limit, through `run`: this test takes the ten seconds it pins.
+#[test]
+fn a_query_that_hangs_reads_unknown_after_ten_seconds_and_the_others_still_answer() {
+    let outcome = run_child_with_mise(None, &[], Some("/bin/sleep 15\necho 0.160.0"));
+    let codex = outcome
+        .rows
+        .lines()
+        .find(|line| line.starts_with("codex"))
+        .expect("a codex row");
+    assert!(codex.contains("timed out after 10s"), "{}", outcome.rows);
+    assert!(!codex.ends_with("current"), "{}", outcome.rows);
+    assert!(
+        outcome.rows.contains("1.2.3  1.3.0  behind"),
+        "{}",
+        outcome.rows
+    );
 }
