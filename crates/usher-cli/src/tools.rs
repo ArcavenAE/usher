@@ -11,8 +11,8 @@ use std::{
 };
 
 use usher_core::{
-    Hint, HintKind, InstallState, Installer, InstallerPaths, Reading, Recorded, ToolRow, ToolSpec,
-    UsherError, Verdict, command_text, join_versions, render_rows,
+    Hint, HintKind, InstallState, Installer, InstallerPaths, Reading, Recorded, Runner, ToolRow,
+    ToolSpec, UsherError, Verdict, command_text, join_versions, render_rows,
 };
 
 const NOT_RUN: &str = "version check not run";
@@ -51,6 +51,34 @@ pub(crate) fn check_tools_args(args: &[String]) -> Result<(), UsherError> {
 pub fn run_tools(args: &[String], context: &ToolsContext) -> Result<String, UsherError> {
     check_tools_args(args)?;
     Ok(render_rows(&read_tools(&context.specs, &context.paths)))
+}
+
+/// What the behind-check of the verb reads besides the installers' files: where usher's
+/// own `config.toml` is, the environment override, and the runner the queries go through.
+pub struct CheckInputs<'a> {
+    /// The state directory (AD-1). `config.toml` is read from it and never written.
+    pub state_dir: &'a Path,
+    /// The value of `USHER_BEHIND_CHECK`, if the variable is set.
+    pub switch_env: Option<&'a str>,
+    /// The runner port every installer query goes through.
+    pub runner: &'a dyn Runner,
+}
+
+/// [`run_tools`] with the behind-check filled in (story 2.1, part 3).
+pub fn run_tools_checked(
+    args: &[String],
+    context: &ToolsContext,
+    check: &CheckInputs<'_>,
+) -> Result<String, UsherError> {
+    // Red Gate stub: it answers wrongly on purpose.
+    let _ = (
+        args,
+        context,
+        check.state_dir,
+        check.switch_env,
+        check.runner,
+    );
+    Ok(String::new())
 }
 
 fn not_run() -> Reading {

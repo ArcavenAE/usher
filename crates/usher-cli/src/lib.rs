@@ -19,7 +19,9 @@ use usher_core::{SystemRoot, UsherError};
 pub use inventory::{inventory, inventory_with};
 pub use map::{map, map_with};
 use tools::check_tools_args;
-pub use tools::{ToolsContext, read_brew, read_mise, read_tools, run_tools};
+pub use tools::{
+    CheckInputs, ToolsContext, read_brew, read_mise, read_tools, run_tools, run_tools_checked,
+};
 
 /// The launch variables the verb asked for, as a name-to-value lookup. In production
 /// [`LaunchEnvironment::from_process`] fills it with the variables knowledge names and
