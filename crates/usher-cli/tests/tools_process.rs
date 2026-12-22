@@ -97,7 +97,12 @@ fn run_reads_one_brew_row_and_one_mise_row_from_scratch() {
     for name in INSTALLER_VARIABLES {
         child.env_remove(name);
     }
+    // Once the behind-check is wired in, `run` starts installers found on `PATH`. An empty
+    // directory keeps this test off the host's brew and mise.
+    let no_installers = root.join("no-installers");
+    fs::create_dir_all(&no_installers).expect("an empty PATH directory");
     let out = child
+        .env("PATH", &no_installers)
         .env("HOME", &home)
         .env("HOMEBREW_REPOSITORY", &brew)
         .env("HOMEBREW_PREFIX", &brew)
