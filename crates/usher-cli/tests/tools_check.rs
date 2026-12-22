@@ -336,6 +336,33 @@ fn a_bad_environment_value_is_an_error_naming_it_and_nothing_runs() {
 }
 
 #[test]
+fn a_config_file_without_the_key_means_on() {
+    for text in [
+        "",
+        "[tools]\n",
+        "[tools]\nother = \"off\"\n",
+        "[report]\nbehind_check = \"off\"\n",
+    ] {
+        let rig = Rig::new();
+        rig.config(text);
+        let out = rig.run(None, &FakeRunner::new(GOOSE_OUTDATED, "0.160.0"));
+        assert!(line(&out, "goose").ends_with("behind"), "{text:?}:\n{out}");
+    }
+}
+
+#[test]
+fn a_tools_entry_that_is_not_a_table_is_an_error_and_nothing_runs() {
+    let rig = Rig::new();
+    rig.config("tools = \"off\"\n");
+    let runner = FakeRunner::new(NONE_OUTDATED, "0.160.0");
+    let err = rig
+        .run_args(&["tools"], None, &runner)
+        .expect_err("a `tools` entry that cannot hold the key must not read as on");
+    assert!(err.to_string().contains("tools.behind_check"), "{err}");
+    assert!(runner.commands().is_empty(), "{:?}", runner.commands());
+}
+
+#[test]
 fn a_config_file_that_is_not_toml_is_an_error_naming_the_file() {
     let rig = Rig::new();
     let path = rig.config("[tools\n");
