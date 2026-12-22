@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod inventory;
 mod map;
 mod time;
@@ -16,12 +17,11 @@ use std::path::PathBuf;
 
 use usher_core::{SystemRoot, UsherError};
 
+pub use check::{CheckInputs, run_tools_checked};
 pub use inventory::{inventory, inventory_with};
 pub use map::{map, map_with};
 use tools::check_tools_args;
-pub use tools::{
-    CheckInputs, ToolsContext, read_brew, read_mise, read_tools, run_tools, run_tools_checked,
-};
+pub use tools::{ToolsContext, read_brew, read_mise, read_tools, run_tools};
 
 /// The launch variables the verb asked for, as a name-to-value lookup. In production
 /// [`LaunchEnvironment::from_process`] fills it with the variables knowledge names and
@@ -197,12 +197,45 @@ pub fn run(args: &[String], env: &InventoryEnv) -> Result<String, UsherError> {
     match parse_command(args)? {
         Command::Inventory => inventory(env, inventory_system_root()),
         Command::Map(dir) => map(env, &dir, inventory_system_root()),
-        Command::Tools => run_with_installers(args, env, &installer_paths(env)),
+        Command::Tools => tools_with_check(args, env),
     }
 }
 
-/// As [`run`] for the `tools` command, over installer paths the caller gives, so a test
-/// reads scratch state and not the host's.
+/// The `tools` verb as a person runs it: the installers' files, then the behind-check
+/// through the one real runner.
+fn tools_with_check(args: &[String], env: &InventoryEnv) -> Result<String, UsherError> {
+    // The child's `HOME` is the account home the paths above are resolved from, so brew
+    // answers from the same cache whose age is judged.
+    let parent = usher_runner::ENV_ALLOWLIST
+        .iter()
+        .filter_map(|name| {
+            let value = if *name == "HOME" {
+                Some(env.home.to_string_lossy().into_owned())
+            } else {
+                std::env::var(name).ok()
+            };
+            value.map(|value| ((*name).to_string(), value))
+        })
+        .collect();
+    let runner = usher_runner::ProcessRunner::with_parent_environment(parent);
+    let switch_env = std::env::var_os(usher_core::BEHIND_CHECK_ENV)
+        .map(|value| value.to_string_lossy().into_owned());
+    run_tools_checked(
+        args,
+        &ToolsContext {
+            specs: usher_core::tool_specs(),
+            paths: installer_paths(env),
+        },
+        &CheckInputs {
+            state_dir: &env.state_dir,
+            switch_env: switch_env.as_deref(),
+            runner: &runner,
+        },
+    )
+}
+
+/// The installers' files alone, with no behind-check, over installer paths the caller
+/// gives, so a test reads scratch state and starts no installer.
 pub fn run_with_installers(
     args: &[String],
     env: &InventoryEnv,

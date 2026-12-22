@@ -1004,6 +1004,7 @@ dependencies = [
  "usher-adapter-claude-code",
  "usher-core",
  "usher-knowledge",
+ "usher-runner",
  "usher-store",
  "usher-testkit",
 ]
