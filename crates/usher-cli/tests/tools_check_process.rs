@@ -204,6 +204,7 @@ fn a_query_that_hangs_reads_unknown_after_ten_seconds_and_the_others_still_answe
         .find(|line| line.starts_with("codex"))
         .expect("a codex row");
     assert!(codex.contains("timed out after 10s"), "{}", outcome.rows);
+    assert!(codex.contains("unknown ("), "{}", outcome.rows);
     assert!(!codex.ends_with("current"), "{}", outcome.rows);
     assert!(
         outcome.rows.contains("1.2.3  1.3.0  behind"),

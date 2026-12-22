@@ -107,10 +107,15 @@ fn a_timed_out_query_and_the_child_it_started_are_both_stopped() {
         child.display()
     );
     fs::write(rig.file("bin/brew"), body).expect("a stub script");
+    let started = Instant::now();
     rig.runner()
         .with_time_limit(SHORT)
         .run(&BREW, &[])
         .expect_err("a query past the limit has no answer");
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "it waited for the sleep to end"
+    );
     assert!(is_gone(rig.pid("own.pid")), "the query is still running");
     assert!(is_gone(rig.pid("child.pid")), "its child is still running");
 }
@@ -125,11 +130,16 @@ fn a_child_that_holds_the_output_open_after_the_query_ends_is_timed_out_and_stop
         child.display()
     );
     fs::write(rig.file("bin/brew"), body).expect("a stub script");
+    let started = Instant::now();
     let err = rig
         .runner()
         .with_time_limit(SHORT)
         .run(&BREW, &[])
         .expect_err("output that never closed is not an answer");
     assert!(err.contains("timed out after 2s"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "it waited for the sleep to end"
+    );
     assert!(is_gone(rig.pid("child.pid")), "its child is still running");
 }
