@@ -1,8 +1,8 @@
 //! aae-orc-7jm7u: `{:?}` of an MCP entry or of a shared server prints names and never values,
-//! and `{:?}` of a profile prints no value of its shared servers, because an entry's fields and a server's
-//! env and headers can carry a token. The profile test covers the shared servers only. Every
-//! value here is a synthetic canary. Fixtures live in a scratch directory per test and are
-//! removed afterwards.
+//! and `{:?}` of a loaded profile prints no value of its fragments or its shared servers,
+//! because an entry's fields, a server's env and headers and a fragment's `env` can each carry
+//! a token. Every value here is a synthetic canary. Fixtures live in a scratch directory per
+//! test and are removed afterwards.
 
 use std::fs;
 use std::path::PathBuf;
@@ -26,9 +26,10 @@ args = ["--api-key", "canary-shared-arg"]
 SHARED_TOKEN = "canary-shared-env"
 "#;
 
-const FRAGMENT: &str = r#"{"mcpServers": {"own": {"command": "own-mcp", "url": "https://example.test/own?token=canary-own-url", "authorization": "Bearer canary-own-header", "args": ["--api-key", "canary-own-arg"], "env": {"OWN_TOKEN": "canary-own-env"}}}}"#;
+const FRAGMENT: &str = r#"{"env": {"API_TOKEN": "canary-frag-env"}, "mcpServers": {"own": {"command": "own-mcp", "url": "https://example.test/own?token=canary-own-url", "authorization": "Bearer canary-own-header", "args": ["--api-key", "canary-own-arg"], "env": {"OWN_TOKEN": "canary-own-env"}}}}"#;
 
-const CANARIES: [&str; 8] = [
+const CANARIES: [&str; 9] = [
+    "canary-frag-env",
     "canary-shared-url",
     "canary-shared-header",
     "canary-shared-env",
@@ -162,4 +163,64 @@ fn debug_of_a_profile_holding_shared_mcp_servers_prints_no_values() {
         "the server name is printed: {}",
         text.len()
     );
+}
+
+/// One profile with a fragment `env`, fragment MCP entries and shared servers. A fragment keeps
+/// no array, so its `args` canary is not held and is not asserted on here.
+#[test]
+fn debug_of_a_profile_with_fragment_and_shared_values_prints_none_of_them() {
+    let (_scratch, profiles) = load();
+    let profile = &profiles[0];
+
+    // Controls: the profile holds the values asserted absent below.
+    let fragment = profile.fragment("claude-code").expect("the fragment");
+    for (path, canary) in [
+        ("env.API_TOKEN", "canary-frag-env"),
+        ("mcpServers.own.url", "canary-own-url"),
+        ("mcpServers.own.authorization", "canary-own-header"),
+        ("mcpServers.own.env.OWN_TOKEN", "canary-own-env"),
+    ] {
+        assert!(
+            fragment.string_at(path).is_some_and(|v| v.contains(canary)),
+            "the fragment does not hold `{canary}`"
+        );
+    }
+    let server = &profile.manifest().mcp_servers()[0];
+    for (field, canary) in [
+        ("url", "canary-shared-url"),
+        ("authorization", "canary-shared-header"),
+    ] {
+        assert!(
+            server.field_str(field).is_some_and(|v| v.contains(canary)),
+            "the server does not hold `{canary}`"
+        );
+    }
+    // `env` and `args` are not strings and have no accessor for their values; the server
+    // keeps both fields as written.
+    for field in ["env", "args"] {
+        assert!(server.field_names().contains(&field), "no `{field}` field");
+    }
+
+    for text in [format!("{profile:?}"), format!("{profile:#?}")] {
+        for canary in [
+            "canary-frag-env",
+            "canary-own-url",
+            "canary-own-header",
+            "canary-own-env",
+            "canary-shared-arg",
+            "canary-shared-url",
+            "canary-shared-header",
+            "canary-shared-env",
+        ] {
+            assert!(
+                !text.contains(canary),
+                "Debug of a profile prints a value (`{canary}`)"
+            );
+        }
+        assert!(
+            text.contains("env.API_TOKEN") && text.contains("shared"),
+            "the leaf path and the server name are printed: {}",
+            text.len()
+        );
+    }
 }
