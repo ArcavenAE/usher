@@ -14,7 +14,7 @@ mod support;
 mod trust;
 mod update;
 
-#[cfg(test)]
+// The same file `build.rs` runs at build time: one parser, one base64 reader.
 #[path = "../build/keys.rs"]
 mod build_keys;
 

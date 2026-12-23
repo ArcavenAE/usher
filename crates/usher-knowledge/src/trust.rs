@@ -5,62 +5,28 @@
 //! drops is revoked. No key is stored in this repo; tests make a throwaway key
 //! pair and trust its public half through [`TrustedKeys::for_tests`].
 
-use minisign_verify::PublicKey;
+use sha3::{Digest, Sha3_256};
 use usher_core::UsherError;
+
+use crate::build_keys::{KEY_LEN, decode_key};
 
 include!(concat!(env!("OUT_DIR"), "/trusted_keys.rs"));
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Decodes standard padded base64, or `None` on any other input.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim();
-    if !text.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let bytes = text.as_bytes();
-    let last = bytes.len() / 4;
-    for (index, chunk) in bytes.chunks(4).enumerate() {
-        let pad = chunk.iter().rev().take_while(|b| **b == b'=').count();
-        if pad > 2 || (pad > 0 && index + 1 != last) {
-            return None;
-        }
-        let mut n = 0u32;
-        for (i, b) in chunk.iter().enumerate() {
-            let value = if i >= 4 - pad {
-                0
-            } else {
-                u32::try_from(ALPHABET.iter().position(|a| a == b)?).ok()?
-            };
-            n = (n << 6) | value;
-        }
-        let triple = n.to_be_bytes();
-        out.extend_from_slice(&triple[1..4 - pad]);
-    }
-    Some(out)
+/// A key id: the first 8 bytes of SHA3-256 over the 2592-byte public key, as 16
+/// lowercase hex digits. A signature file names its key by this id.
+pub(crate) fn key_id_hex(key: &[u8]) -> String {
+    Sha3_256::digest(key)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-/// A key id as minisign prints it: the eight bytes in reverse file order, as hex.
-pub(crate) fn key_id_hex(id: &[u8]) -> String {
-    id.iter().rev().map(|b| format!("{b:02X}")).collect()
-}
-
-/// The key id on a minisign signature file (its second line), as minisign prints it.
-pub(crate) fn key_id_of_signature(signature_file: &str) -> String {
-    signature_file
-        .lines()
-        .nth(1)
-        .and_then(base64_decode)
-        .and_then(|bin| bin.get(2..10).map(key_id_hex))
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-/// One trusted key: its slot and the decoded key.
+/// One trusted key: its slot, the 2592-byte ML-DSA-87 public key and its id.
 #[derive(Debug, Clone)]
 pub(crate) struct TrustedKey {
     pub(crate) role: &'static str,
-    pub(crate) key: PublicKey,
+    pub(crate) key: [u8; KEY_LEN],
+    pub(crate) id: String,
 }
 
 /// The set of keys a knowledge update may be signed with.
@@ -76,6 +42,19 @@ fn untrusted(why: impl Into<String>) -> UsherError {
         why,
         "rebuild with a valid USHER_TRUSTED_KEYS",
     )
+}
+
+fn trusted_key(role: &'static str, base64: &str) -> Result<TrustedKey, UsherError> {
+    let key = decode_key(base64).map_err(|why| {
+        untrusted(format!(
+            "the `{role}` key is not an ML-DSA-87 public key: {why}"
+        ))
+    })?;
+    Ok(TrustedKey {
+        role,
+        id: key_id_hex(&key),
+        key,
+    })
 }
 
 impl TrustedKeys {
@@ -94,9 +73,7 @@ impl TrustedKeys {
                 "next" => "next",
                 other => return Err(untrusted(format!("`{other}` is not a key role"))),
             };
-            let key = PublicKey::from_base64(base64)
-                .map_err(|why| untrusted(format!("the `{role}` key is not valid: {why}")))?;
-            keys.push(TrustedKey { role, key });
+            keys.push(trusted_key(role, base64)?);
         }
         Ok(Self { keys })
     }
@@ -110,9 +87,7 @@ impl TrustedKeys {
             .into_iter()
             .flatten()
         {
-            let key = PublicKey::from_base64(base64)
-                .map_err(|why| untrusted(format!("the `{role}` key is not valid: {why}")))?;
-            keys.push(TrustedKey { role, key });
+            keys.push(trusted_key(role, base64)?);
         }
         Ok(Self { keys })
     }
@@ -130,6 +105,8 @@ impl TrustedKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_keys::base64_decode;
+    use usher_testkit::MlDsaSigner;
 
     #[test]
     fn base64_round_trips_known_vectors() {
@@ -145,8 +122,8 @@ mod tests {
     #[test]
     fn a_generated_list_maps_to_trusted_keys_by_role() {
         let (current, next) = (
-            usher_testkit::Signer::new().public_key_base64(),
-            usher_testkit::Signer::new().public_key_base64(),
+            MlDsaSigner::new().public_key_base64(),
+            MlDsaSigner::new().public_key_base64(),
         );
         let keys = TrustedKeys::from_pairs(&[("current", &current), ("next", &next)])
             .expect("valid pairs");
@@ -158,11 +135,11 @@ mod tests {
     }
 
     #[test]
-    fn a_key_id_prints_the_way_minisign_prints_it() {
-        assert_eq!(
-            key_id_hex(&[0x1f, 0xe8, 0xb4, 0x42, 0x18, 0x0f, 0x62, 0xe7]),
-            "E7620F1842B4E81F"
-        );
+    fn a_key_id_is_the_first_eight_bytes_of_sha3_256_in_lowercase_hex() {
+        let signer = MlDsaSigner::from_seed([0; 32]);
+        assert_eq!(key_id_hex(&signer.public_key_bytes()), "7c85a243530be895");
+        let keys = TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys");
+        assert_eq!(keys.keys()[0].id, signer.key_id_hex());
     }
 
     #[test]

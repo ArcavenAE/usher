@@ -1,9 +1,10 @@
-# Only usher-egress may open a connection. It allows these lints at its crate root.
+# Only usher-egress may open a connection and only usher-runner may start a process. They allow these lints at their crate roots.
 disallowed-types = [
     { path = "ureq::Agent", reason = "only usher-egress builds the http client" },
     { path = "ureq::RequestBuilder", reason = "only usher-egress builds requests" },
     { path = "std::net::TcpStream", reason = "only usher-egress opens a connection" },
     { path = "std::net::UdpSocket", reason = "only usher-egress opens a connection" },
+    { path = "std::process::Command", reason = "only usher-runner starts a process (AD-15)" },
 ]
 disallowed-methods = [
     { path = "ureq::get", reason = "send through the egress port" },

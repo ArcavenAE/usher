@@ -2,6 +2,11 @@
 //! and scratch brew locations. The child runs `run` with the installer variables set by
 //! the parent, so nothing of the host's /opt/homebrew or real home is read.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 use usher_cli::{InventoryEnv, LaunchEnvironment, run};

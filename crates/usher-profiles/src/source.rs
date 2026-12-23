@@ -181,10 +181,22 @@ pub enum McpOrigin {
 }
 
 /// The MCP entry that applies to one harness.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpEntry {
     origin: McpOrigin,
     fields: Vec<(String, String)>,
+}
+
+/// Prints the origin and the field names. The values never reach a log or an error through
+/// `{:?}`: an MCP field can carry a token.
+impl std::fmt::Debug for McpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.fields.iter().map(|(key, _)| key.as_str()).collect();
+        f.debug_struct("McpEntry")
+            .field("origin", &self.origin)
+            .field("fields", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpEntry {
@@ -856,6 +868,10 @@ mod tests {
     /// symlink to a FIFO must be refused as a symlink, and the read must not
     /// wait for a writer that never comes.
     #[test]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "the test makes a fifo with mkfifo and never runs a usher command"
+    )]
     fn a_file_swapped_for_a_symlink_to_a_fifo_is_refused_without_blocking() {
         let dir = std::env::temp_dir().join(format!("usher-fifo-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("create scratch");

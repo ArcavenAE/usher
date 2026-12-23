@@ -6,6 +6,13 @@
 //! takes its launch context explicitly (architecture decision AD-17) instead of
 //! reading `HOME` in process.
 
+// Test support: it builds the command a test starts under a scratch home. A named
+// exception to "usher-runner is the only spawner", listed in usher-runner's tests.
+#![allow(
+    clippy::disallowed_types,
+    reason = "scratch homes build the commands tests start"
+)]
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;

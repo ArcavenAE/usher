@@ -2,6 +2,11 @@
 //! and the user (AD-1): from the account database, never from `$HOME`. Read-only: it opens
 //! no store and writes nothing.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::path::{Path, PathBuf};
 
 use usher_cli::{InventoryEnv, inventory_platform};

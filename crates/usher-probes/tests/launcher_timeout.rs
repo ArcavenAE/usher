@@ -4,6 +4,11 @@
 //! On a host loaded well past its core count, a sandboxed start can take longer
 //! than the bounds these tests use, and the test then fails as a timeout.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs its own helper process, never a usher command"
+)]
+
 mod common;
 
 use std::{
@@ -13,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{fake_harness, hold};
+use common::{fake_harness, hold, skip_without_sandbox};
 use usher_probes::{
     fragment::Date,
     run::{Harness, Launcher, Spec, Unmeasured, run},
@@ -45,6 +50,10 @@ fn a_spec_times_out_after_one_hundred_twenty_seconds_by_default() {
 
 #[test]
 fn a_start_that_outlives_the_timeout_is_killed_and_the_probe_is_not_run() {
+    if skip_without_sandbox("a_start_that_outlives_the_timeout_is_killed_and_the_probe_is_not_run")
+    {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh")
@@ -81,6 +90,9 @@ fn a_start_that_outlives_the_timeout_is_killed_and_the_probe_is_not_run() {
 // io error on as Broken, name another reason, or carry on and return a result.
 #[test]
 fn the_timeout_wins_whatever_the_claim_returns_after_a_start_timed_out() {
+    if skip_without_sandbox("the_timeout_wins_whatever_the_claim_returns_after_a_start_timed_out") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh")
@@ -151,6 +163,11 @@ fn the_timeout_wins_whatever_the_claim_returns_after_a_start_timed_out() {
 // control that simply gives the wrong answer keeps "the control failed".
 #[test]
 fn a_control_that_outlives_the_timeout_ends_timed_out_and_the_claim_is_never_called() {
+    if skip_without_sandbox(
+        "a_control_that_outlives_the_timeout_ends_timed_out_and_the_claim_is_never_called",
+    ) {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh")
@@ -220,6 +237,9 @@ fn gone_within(pid: &str, limit: Duration) -> bool {
 
 #[test]
 fn a_start_that_outlives_the_timeout_is_gone_afterwards() {
+    if skip_without_sandbox("a_start_that_outlives_the_timeout_is_gone_afterwards") {
+        return;
+    }
     // Control: the check sees a live process as alive and a killed one as gone.
     let mut control = Command::new("/bin/sleep")
         .arg("20")

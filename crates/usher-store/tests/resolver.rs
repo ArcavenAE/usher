@@ -2,6 +2,11 @@
 //! never from `$HOME`, and who may own it. Runs against a scratch home; the account
 //! database is read, never written.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};

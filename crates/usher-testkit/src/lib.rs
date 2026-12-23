@@ -12,6 +12,7 @@
 pub mod harness;
 pub mod installers;
 pub mod invariant;
+pub mod mldsa;
 pub mod scratch;
 pub mod signer;
 pub mod transport;
@@ -21,6 +22,7 @@ pub use installers::{InstallerDigest, InstallerGuard, digest_installers};
 pub use invariant::{
     InvariantViolation, NamedHome, RealHomeGuard, RealHomes, TreeDigest, digest_tree, observe,
 };
+pub use mldsa::MlDsaSigner;
 pub use scratch::ScratchHome;
 pub use signer::Signer;
 pub use transport::RecordingTransport;

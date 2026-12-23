@@ -9,10 +9,11 @@ publish.workspace = true
 [dependencies]
 usher-core.workspace = true
 toml_edit.workspace = true
-minisign-verify.workspace = true
+fips204.workspace = true
+sha3.workspace = true
 
 [build-dependencies]
-minisign-verify.workspace = true
+fips204.workspace = true
 
 [dev-dependencies]
 usher-core = { workspace = true, features = ["test-seam"] }

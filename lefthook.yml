@@ -15,7 +15,7 @@ pre-commit:
   commands:
     fmt-check:
       glob: "*.rs"
-      run: cargo +nightly fmt --all -- --check
+      run: cargo fmt --all -- --check
       stage_fixed: true
 
 pre-push:

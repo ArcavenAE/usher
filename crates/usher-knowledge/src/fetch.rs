@@ -15,8 +15,8 @@ use crate::{
 /// The published knowledge file: the embedded seed's own name.
 const FILE: &str = "harness-knowledge.toml";
 
-/// The minisign signature published beside it.
-const SIGNATURE: &str = "harness-knowledge.toml.minisig";
+/// The ML-DSA-87 signature file published beside it.
+const SIGNATURE: &str = "harness-knowledge.toml.sig";
 
 /// Fetches the signed knowledge file and its signature through the port and
 /// takes the update if it verifies.
@@ -49,7 +49,7 @@ pub fn fetch_update<T: Transport, P: Policy>(
 #[cfg(test)]
 mod tests {
     use usher_core::{Method, PersonStartedOnly, Port, Response, UsherError};
-    use usher_testkit::{RecordingTransport, Signer};
+    use usher_testkit::{MlDsaSigner, RecordingTransport};
 
     use super::*;
 
@@ -73,7 +73,7 @@ mod tests {
         )
     }
 
-    fn trusting(signer: &Signer) -> TrustedKeys {
+    fn trusting(signer: &MlDsaSigner) -> TrustedKeys {
         TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys")
     }
 
@@ -98,10 +98,10 @@ mod tests {
     /// A signed update at the next sequence goes through, so the failing cases
     /// below cannot pass merely because the fetch refuses everything.
     fn assert_a_valid_fetch_is_taken() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let next = sequence(&held()) + 1;
         let file = file_at(next);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "control"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let mut knowledge = held();
         fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
             .expect("the control fetch is taken");
@@ -110,10 +110,10 @@ mod tests {
 
     #[test]
     fn a_signed_update_is_fetched_and_taken() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let next = sequence(&held()) + 1;
         let file = file_at(next);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let mut knowledge = held();
         let version = fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
             .expect("a signed update is taken");
@@ -123,9 +123,9 @@ mod tests {
 
     #[test]
     fn the_file_and_then_its_signature_are_fetched_with_nothing_else_sent() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = file_at(sequence(&held()) + 1);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let mut knowledge = held();
         fetch_update(&port(&transport), &mut knowledge, &trusting(&signer)).expect("taken");
         let sent = transport.sent();
@@ -135,7 +135,7 @@ mod tests {
             "one request for the file, one for the signature"
         );
         assert_eq!(sent[0].path(), "/harness-knowledge.toml");
-        assert_eq!(sent[1].path(), "/harness-knowledge.toml.minisig");
+        assert_eq!(sent[1].path(), "/harness-knowledge.toml.sig");
         for wire in &sent {
             assert_eq!(wire.host(), HOST);
             assert_eq!(wire.method(), Method::Get);
@@ -150,9 +150,9 @@ mod tests {
     #[test]
     fn a_tampered_body_is_refused_and_the_knowledge_stays() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = file_at(sequence(&held()) + 1);
-        let signature = signer.sign(file.as_bytes(), "sequence");
+        let signature = signer.sign(file.as_bytes());
         let tampered = file.replace("goose", "g00se");
         let transport = answers(&tampered, &signature);
         let mut knowledge = held();
@@ -167,11 +167,11 @@ mod tests {
     #[test]
     fn a_lower_or_equal_sequence_is_refused_and_the_knowledge_stays() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let before = sequence(&held());
         for lower in [before, before - 1] {
             let file = file_at(lower);
-            let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+            let transport = answers(&file, &signer.sign(file.as_bytes()));
             let mut knowledge = held();
             let err = fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
                 .expect_err("a sequence that is not higher must fail");
@@ -184,9 +184,9 @@ mod tests {
     #[test]
     fn a_signature_from_an_untrusted_key_is_refused_and_the_knowledge_stays() {
         assert_a_valid_fetch_is_taken();
-        let (trusted, stranger) = (Signer::new(), Signer::new());
+        let (trusted, stranger) = (MlDsaSigner::new(), MlDsaSigner::new());
         let file = file_at(sequence(&held()) + 1);
-        let transport = answers(&file, &stranger.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &stranger.sign(file.as_bytes()));
         let mut knowledge = held();
         let before = sequence(&knowledge);
         let err = fetch_update(&port(&transport), &mut knowledge, &trusting(&trusted))
@@ -198,9 +198,9 @@ mod tests {
     #[test]
     fn the_update_error_comes_back_as_the_update_gave_it() {
         assert_a_valid_fetch_is_taken();
-        let (trusted, stranger) = (Signer::new(), Signer::new());
+        let (trusted, stranger) = (MlDsaSigner::new(), MlDsaSigner::new());
         let file = file_at(sequence(&held()) + 1);
-        let signature = stranger.sign(file.as_bytes(), "sequence");
+        let signature = stranger.sign(file.as_bytes());
         let direct = held()
             .update(file.as_bytes(), &signature, &trusting(&trusted))
             .expect_err("the update refuses it");
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn a_redirect_to_an_unlisted_host_on_the_file_stops_the_fetch_after_one_send() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let transport = RecordingTransport::new()
             .answering_redirect("https://elsewhere.invalid/knowledge.toml");
         let mut knowledge = held();
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn a_failed_file_fetch_asks_for_no_signature() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let transport = RecordingTransport::new().answering(Ok(Response {
             status: 404,
             location: None,
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_failed_signature_fetch_leaves_the_knowledge_and_names_the_failure() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = file_at(sequence(&held()) + 1);
         let failure = UsherError::new("send", "the host answers", "connection reset", "try later");
         let transport = RecordingTransport::new()
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn a_signature_that_is_not_text_is_refused_in_the_updates_own_words_and_the_knowledge_stays() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = file_at(sequence(&held()) + 1);
         let transport = RecordingTransport::new()
             .answering_ok(file.as_bytes())
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(err.check(), "read the signature as UTF-8 text");
         assert_eq!(
             err.next_action(),
-            "usher keeps using the knowledge it has; obtain the update again, signed with minisign's default mode by a trusted key"
+            "usher keeps using the knowledge it has; obtain the update again, signed with ML-DSA-87 under the context usher-knowledge-v1 by a trusted key"
         );
         assert!(!err.status().is_empty(), "{err}");
         assert_eq!(transport.sent().len(), 2);
@@ -295,9 +295,9 @@ mod tests {
     #[test]
     fn a_closed_policy_sends_nothing_and_leaves_the_knowledge() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = file_at(sequence(&held()) + 1);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let closed = Port::new(transport.clone(), usher_core::DenyAll);
         let mut knowledge = held();
         let before = sequence(&knowledge);
@@ -326,9 +326,9 @@ mod tests {
 
     #[test]
     fn a_file_of_exactly_the_limit_is_passed_to_the_update_and_taken() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = padded_to(LIMIT);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let mut knowledge = held();
         fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
             .expect("a file of exactly the limit is taken");
@@ -338,9 +338,9 @@ mod tests {
     #[test]
     fn a_file_one_byte_over_the_limit_is_refused_with_no_signature_request() {
         assert_a_valid_fetch_is_taken();
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let file = padded_to(LIMIT + 1);
-        let transport = answers(&file, &signer.sign(file.as_bytes(), "sequence"));
+        let transport = answers(&file, &signer.sign(file.as_bytes()));
         let mut knowledge = held();
         let before = sequence(&knowledge);
         let err = fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
@@ -357,17 +357,17 @@ mod tests {
 
     #[test]
     fn a_failed_fetch_leaves_a_knowledge_already_updated_at_its_own_sequence() {
-        let signer = Signer::new();
+        let signer = MlDsaSigner::new();
         let base = sequence(&held());
         let first = file_at(base + 1);
-        let transport = answers(&first, &signer.sign(first.as_bytes(), "sequence"));
+        let transport = answers(&first, &signer.sign(first.as_bytes()));
         let mut knowledge = held();
         fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))
             .expect("the first update is taken");
         assert_eq!(sequence(&knowledge), base + 1);
 
         let second = file_at(base + 2);
-        let signature = signer.sign(second.as_bytes(), "sequence");
+        let signature = signer.sign(second.as_bytes());
         let tampered = second.replace("goose", "g00se");
         let transport = answers(&tampered, &signature);
         fetch_update(&port(&transport), &mut knowledge, &trusting(&signer))

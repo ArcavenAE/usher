@@ -11,7 +11,7 @@ use usher_core::{
     KeyNames, LaunchContext, SourceLister, SourceListing, SourceStatus, SystemRoot, environment_key,
 };
 use usher_knowledge::{Knowledge, KnowledgeFile, Platform, TrustedKeys};
-use usher_testkit::{ScratchHome, Signer};
+use usher_testkit::{MlDsaSigner, ScratchHome};
 
 const TOP: &str = "etc/claude-code/managed-top.json";
 const MIDDLE: &str = "etc/claude-code/managed-middle.json";
@@ -73,7 +73,7 @@ fn fixture() -> KnowledgeFile {
 fn fixture_with(extra: &str) -> KnowledgeFile {
     let text = format!(
         r#"
-schema_version = 5
+schema_version = 6
 sequence = 99
 {}{}{}{}{}{}{}
 [[item]]
@@ -104,15 +104,11 @@ keys = ["policyHelper", "wslInheritsWindowsSettings", "managedSourcesBehavior"]
         ),
         extra,
     );
-    let signer = Signer::new();
+    let signer = MlDsaSigner::new();
     let trusted = TrustedKeys::for_tests(&signer.public_key_base64(), None).expect("keys");
     let mut knowledge = Knowledge::embedded().expect("embedded");
     knowledge
-        .update(
-            text.as_bytes(),
-            &signer.sign(text.as_bytes(), "managed fixture"),
-            &trusted,
-        )
+        .update(text.as_bytes(), &signer.sign(text.as_bytes()), &trusted)
         .expect("a signed update is taken");
     knowledge.current().clone()
 }
