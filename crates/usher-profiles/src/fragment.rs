@@ -52,6 +52,28 @@ impl Node {
         out
     }
 
+    /// Every path under this node that holds an object with no entries, in the order written.
+    /// The node itself is not listed: an empty file sets nothing.
+    pub(crate) fn empty_object_paths(&self) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        let mut prefix = Vec::new();
+        self.collect_empty(&mut prefix, &mut out);
+        out
+    }
+
+    fn collect_empty(&self, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        if let Node::Object(entries) = self {
+            if entries.is_empty() && !prefix.is_empty() {
+                out.push(prefix.clone());
+            }
+            for (key, node) in entries {
+                prefix.push(key.clone());
+                node.collect_empty(prefix, out);
+                prefix.pop();
+            }
+        }
+    }
+
     fn collect(&self, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
         match self {
             Node::Object(entries) => {

@@ -67,6 +67,7 @@ pub struct HarnessRule {
     file_name: String,
     format: FragmentFormat,
     mcp_path: Option<String>,
+    owned_keys: Option<Vec<String>>,
 }
 
 impl HarnessRule {
@@ -77,12 +78,22 @@ impl HarnessRule {
             file_name: file_name.to_string(),
             format,
             mcp_path: None,
+            owned_keys: None,
         }
     }
 
     /// The key path (printed form) of the table that holds the harness's MCP servers.
     pub fn with_mcp_path(mut self, path: &str) -> HarnessRule {
         self.mcp_path = Some(path.to_string());
+        self
+    }
+
+    /// The key paths (printed form) a profile may own entries in for this harness. A fragment
+    /// with any other leaf is refused, and a leaf must equal one of these paths exactly; an empty
+    /// object is refused unless it sits strictly above one. A rule that does not call this loads
+    /// every fragment; an empty list permits no leaf.
+    pub fn with_owned_keys(mut self, keys: &[&str]) -> HarnessRule {
+        self.owned_keys = Some(keys.iter().map(|k| (*k).to_string()).collect());
         self
     }
 }
@@ -113,11 +124,21 @@ impl LoadRules {
 type McpServers = Vec<(String, Vec<(String, String)>)>;
 
 /// One fragment, parsed.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Fragment {
     leaves: Vec<String>,
     tree: Node,
     mcp: McpServers,
+}
+
+/// Prints the leaf paths only: the values a fragment holds (an `env` entry can carry a
+/// credential) never reach a log or an error through `{:?}`.
+impl std::fmt::Debug for Fragment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fragment")
+            .field("leaves", &self.leaves)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Fragment {
@@ -503,6 +524,9 @@ fn load_profile(dir: &Path, rules: &LoadRules) -> Result<Profile, UsherError> {
         })?;
         let mcp = mcp_servers(&ctx, rule, &tree, &rel)?;
         let paths = tree.leaf_paths();
+        if let Some(owned) = &rule.owned_keys {
+            check_owned(&ctx, owned, id, &rel, &tree)?;
+        }
         let leaves = paths.iter().map(|p| fragment::print_path(p)).collect();
         for path in &paths {
             let hit = path.iter().any(|segment| {
@@ -536,6 +560,54 @@ fn load_profile(dir: &Path, rules: &LoadRules) -> Result<Profile, UsherError> {
         flags,
         fragments,
     })
+}
+
+/// Refuses a fragment that sets anything outside `owned`: a leaf that is not one of those
+/// paths, or an empty object that is not strictly above one.
+fn check_owned(
+    ctx: &Ctx,
+    owned: &[String],
+    id: &str,
+    rel: &str,
+    tree: &Node,
+) -> Result<(), UsherError> {
+    let above: Vec<Vec<String>> = owned
+        .iter()
+        .filter_map(|key| fragment::parse_path(key))
+        .collect();
+    let leaf = tree
+        .leaf_paths()
+        .into_iter()
+        .find(|path| !owned.contains(&fragment::print_path(path)));
+    let empty = || {
+        tree.empty_object_paths().into_iter().find(|path| {
+            !above
+                .iter()
+                .any(|key| key.len() > path.len() && key.starts_with(path))
+        })
+    };
+    let Some(path) = leaf.or_else(empty) else {
+        return Ok(());
+    };
+    let shown = display_name(&fragment::print_path(&path));
+    let harness = display_name(id);
+    let (status, next) = if owned.is_empty() {
+        (
+            format!("`{shown}` is not allowed: a profile may own no key for `{harness}`"),
+            "remove the entries, or remove the harness from profile.toml".to_string(),
+        )
+    } else {
+        let keys: Vec<String> = owned.iter().map(|key| display_name(key)).collect();
+        (
+            format!("`{shown}` is not a key a profile may own for `{harness}`"),
+            format!("remove it or use one of: {}", keys.join(", ")),
+        )
+    };
+    Err(ctx.refuse(
+        format!("{}: only keys a profile may own", display_name(rel)),
+        status,
+        &next,
+    ))
 }
 
 /// The servers under the harness's MCP key path, each with its string fields.
