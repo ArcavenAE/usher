@@ -12,7 +12,7 @@ mod common;
 
 use std::process::{Command, Output};
 
-use common::fake_harness;
+use common::{fake_harness, skip_without_sandbox};
 use usher_probes::{
     fragment::Date,
     run::{HarnessKind, Spec, Unmeasured, run_or_panic},
@@ -95,6 +95,9 @@ fn run_child_for(harness: Option<&str>) -> Output {
 
 #[test]
 fn a_launched_process_gets_only_home_path_tmpdir_and_lang() {
+    if skip_without_sandbox("a_launched_process_gets_only_home_path_tmpdir_and_lang") {
+        return;
+    }
     let output = run_child();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -147,6 +150,11 @@ fn a_launched_process_gets_only_home_path_tmpdir_and_lang() {
 
 #[test]
 fn the_launched_environment_is_exactly_home_lang_path_and_tmpdir_with_the_scratch_tmp() {
+    if skip_without_sandbox(
+        "the_launched_environment_is_exactly_home_lang_path_and_tmpdir_with_the_scratch_tmp",
+    ) {
+        return;
+    }
     let output = run_child();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -256,6 +264,11 @@ impl Seen {
 
 #[test]
 fn a_codex_child_gets_the_four_variables_and_codex_home_which_is_its_harness_home() {
+    if skip_without_sandbox(
+        "a_codex_child_gets_the_four_variables_and_codex_home_which_is_its_harness_home",
+    ) {
+        return;
+    }
     let seen = Seen::of("codex");
     let off = seen.names_off(&["CODEX_HOME", "HOME", "LANG", "PATH", "TMPDIR"]);
     assert!(off.is_empty(), "the codex environment is off by: {off:?}");
@@ -283,6 +296,11 @@ fn a_codex_child_gets_the_four_variables_and_codex_home_which_is_its_harness_hom
 
 #[test]
 fn a_claude_code_or_goose_child_has_no_codex_home_and_works_in_the_scratch_home() {
+    if skip_without_sandbox(
+        "a_claude_code_or_goose_child_has_no_codex_home_and_works_in_the_scratch_home",
+    ) {
+        return;
+    }
     for harness in ["claude-code", "goose"] {
         let seen = Seen::of(harness);
         let off = seen.names_off(&["HOME", "LANG", "PATH", "TMPDIR"]);

@@ -1,6 +1,8 @@
 //! The network-denied run: the profile's form, the host state a fragment
 //! records, and, on macOS, the refusal and the localhost control measured.
 
+mod common;
+
 use usher_probes::{
     fragment::Network,
     network::{denied_argv, host_state, profile, profile_with_ports},
@@ -110,7 +112,7 @@ mod macos {
     use usher_probes::network::denied_argv;
     use usher_testkit::ScratchHome;
 
-    use super::*;
+    use super::{common::skip_without_sandbox, *};
 
     // Meaning change (Q8): run_denied and run_denied_with_ports no longer
     // start a process. The tests build the same argv and run it in the scratch
@@ -139,6 +141,11 @@ mod macos {
 
     #[test]
     fn a_connect_to_a_non_local_address_is_refused_by_the_profile_not_the_network() {
+        if skip_without_sandbox(
+            "a_connect_to_a_non_local_address_is_refused_by_the_profile_not_the_network",
+        ) {
+            return;
+        }
         let scratch = ScratchHome::new().expect("scratch home");
         let args = ["-v", "-z", "-w", "1", "-G", "1", "192.0.2.1", "80"];
 
@@ -176,6 +183,9 @@ mod macos {
     // declare is refused by the profile itself.
     #[test]
     fn a_connect_to_an_undeclared_local_port_is_refused_with_eperm() {
+        if skip_without_sandbox("a_connect_to_an_undeclared_local_port_is_refused_with_eperm") {
+            return;
+        }
         let scratch = ScratchHome::new().expect("scratch home");
         let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
         let port = listener
@@ -206,6 +216,9 @@ mod macos {
 
     #[test]
     fn a_declared_local_port_is_reachable_and_another_is_not() {
+        if skip_without_sandbox("a_declared_local_port_is_reachable_and_another_is_not") {
+            return;
+        }
         let scratch = ScratchHome::new().expect("scratch home");
         let declared = TcpListener::bind("127.0.0.1:0").expect("a local listener");
         let other = TcpListener::bind("127.0.0.1:0").expect("a second listener");
@@ -248,6 +261,9 @@ mod macos {
 
     #[test]
     fn the_denied_run_uses_the_scratch_home() {
+        if skip_without_sandbox("the_denied_run_uses_the_scratch_home") {
+            return;
+        }
         let scratch = ScratchHome::new().expect("scratch home");
         let output = run_denied(&scratch, "/bin/sh", &["-c", "printf %s \"$HOME\""])
             .expect("the run starts under the profile");
