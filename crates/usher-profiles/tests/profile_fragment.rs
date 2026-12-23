@@ -229,16 +229,11 @@ fn debug_of_a_loaded_profile_holds_no_fragment_value() {
     );
 }
 
-/// An empty object has no leaf, so it is checked on its own: it loads only at or above an owned
-/// path. Each row names the path the refusal gives.
+/// An empty object has no leaf, so it is checked on its own: it loads only strictly above an
+/// owned path, compared segment by segment. Each row names the path the refusal gives.
 #[test]
 fn an_empty_object_outside_the_owned_paths_is_refused() {
-    for fragment in [
-        "{}",
-        r#"{"permissions": {}}"#,
-        r#"{"autoMode": {}}"#,
-        r#"{"permissions": {"allow": {}}}"#,
-    ] {
+    for fragment in ["{}", r#"{"permissions": {}}"#, r#"{"autoMode": {}}"#] {
         load(fragment, true).unwrap_or_else(|e| panic!("`{fragment}` was refused: {}", shown(&e)));
     }
     for (fragment, path) in [
@@ -246,6 +241,8 @@ fn an_empty_object_outside_the_owned_paths_is_refused() {
         (r#"{"env": {"X": {}}}"#, "env.X"),
         (r#"{"perm": {}}"#, "perm"),
         (r#"{"auto": {}}"#, "auto"),
+        (r#"{"permissionsX": {}}"#, "permissionsX"),
+        (r#"{"permissions": {"allow": {}}}"#, "permissions.allow"),
         (
             r#"{"permissions": {"allow": {"x": {}}}}"#,
             "permissions.allow.x",
