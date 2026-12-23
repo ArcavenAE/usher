@@ -63,7 +63,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 ## Formatting & linting
 
-- Formatter: `cargo fmt --all` on the pinned toolchain (config in `rustfmt.toml`; its nightly-only options are skipped)
+- Formatter: `cargo fmt --all` on the toolchain `rust-toolchain.toml` names (config in `rustfmt.toml`; its nightly-only options are skipped)
 - Linter: `cargo clippy --all-targets --all-features -- -D warnings`
 - Both enforced in CI and by lefthook (`lefthook.yml`)
 - Never disable lints with `#[allow(...)]` without a justifying comment
