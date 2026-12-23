@@ -27,7 +27,11 @@ fn the_exact_nested_refusal_skips_and_the_skip_line_names_the_reason() {
 
 #[test]
 fn any_other_result_of_the_trivial_call_does_not_skip() {
-    let others: [(Option<i32>, &str); 6] = [
+    let others: [(Option<i32>, &str); 7] = [
+        (
+            Some(71),
+            "a first line\nsandbox-exec: sandbox_apply: Operation not permitted\n",
+        ),
         (Some(0), ""),
         (Some(71), ""),
         (
@@ -50,6 +54,13 @@ fn any_other_result_of_the_trivial_call_does_not_skip() {
             );
         }
     }
+
+    let mut out = Vec::new();
+    assert!(
+        !apply(&Gate::Run, "demo_test", &mut out),
+        "a test that runs must not return early"
+    );
+    assert!(out.is_empty(), "a test that runs prints no skip line");
 }
 
 #[test]
