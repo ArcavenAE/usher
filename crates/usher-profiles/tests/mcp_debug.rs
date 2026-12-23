@@ -1,7 +1,8 @@
-//! aae-orc-7jm7u: `{:?}` of an MCP entry or of a profile that holds MCP servers prints names
-//! and never values, because an entry's fields and a server's env and headers can carry a
-//! token. Every value here is a synthetic canary. Fixtures live in a scratch directory per
-//! test and are removed afterwards.
+//! aae-orc-7jm7u: `{:?}` of an MCP entry or of a shared server prints names and never values,
+//! and `{:?}` of a profile prints no value of its shared servers, because an entry's fields and a server's
+//! env and headers can carry a token. The profile test covers the shared servers only. Every
+//! value here is a synthetic canary. Fixtures live in a scratch directory per test and are
+//! removed afterwards.
 
 use std::fs;
 use std::path::PathBuf;
@@ -81,6 +82,8 @@ fn holds_no_canary(text: &str, what: &str) {
     }
 }
 
+// An `McpEntry` holds string fields only, so the env and args canaries can never be in one.
+// The two entry tests can therefore show nothing about `env` or `args`.
 #[test]
 fn debug_of_a_shared_mcp_entry_prints_names_and_no_values() {
     let (_scratch, profiles) = load();
@@ -123,10 +126,28 @@ fn debug_of_a_fragment_mcp_entry_prints_names_and_no_values() {
 }
 
 #[test]
+fn debug_of_a_shared_mcp_server_prints_its_name_and_field_names_and_no_values() {
+    let (_scratch, profiles) = load();
+    let server = &profiles[0].manifest().mcp_servers()[0];
+    // Control: this is the server the shared canaries are written in.
+    assert_eq!(server.name(), "shared");
+    let text = format!("{server:?}");
+    holds_no_canary(&text, "Debug of a shared server");
+    for name in ["shared", "command", "url", "authorization", "args", "env"] {
+        assert!(
+            text.contains(&format!("\"{name}\"")),
+            "`{name}` is printed: {}",
+            text.len()
+        );
+    }
+}
+
+#[test]
 fn debug_of_a_profile_holding_shared_mcp_servers_prints_no_values() {
     let (_scratch, profiles) = load();
     let text = format!("{:?}", profiles[0]);
     for canary in [
+        "canary-shared-arg",
         "canary-shared-url",
         "canary-shared-header",
         "canary-shared-env",
