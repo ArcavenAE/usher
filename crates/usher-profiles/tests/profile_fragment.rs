@@ -143,8 +143,8 @@ fn fragment_refuses_every_barred_path() {
             "the refusal does not name `{path}`: {text}"
         );
         assert!(
-            text.contains("may own"),
-            "the refusal does not say what a profile may own: {text}"
+            text.contains("may own") && text.contains("permissions.allow"),
+            "the refusal does not list what a profile may own: {text}"
         );
         assert!(
             !text.contains("canary"),
@@ -224,5 +224,112 @@ fn debug_of_a_loaded_profile_holds_no_fragment_value() {
     assert!(
         !format!("{fragment:?}").contains("canary-env"),
         "an env value is printed in a Fragment's Debug"
+    );
+}
+
+/// An empty object has no leaf, so it is checked on its own: it loads only at or above an owned
+/// path. Each row names the path the refusal gives.
+#[test]
+fn an_empty_object_outside_the_owned_paths_is_refused() {
+    for fragment in ["{}", r#"{"permissions": {}}"#, r#"{"autoMode": {}}"#] {
+        load(fragment, true).unwrap_or_else(|e| panic!("`{fragment}` was refused: {}", shown(&e)));
+    }
+    for (fragment, path) in [
+        (r#"{"hooks": {}}"#, "hooks"),
+        (r#"{"env": {"X": {}}}"#, "env.X"),
+        (r#"{"permissions": {"allow": {}}}"#, "permissions.allow"),
+        (
+            r#"{"permissions": {"allowAll": {}}}"#,
+            "permissions.allowAll",
+        ),
+        (r#"{"permissions.allow": {}}"#, r#""permissions.allow""#),
+    ] {
+        match load(fragment, true) {
+            Ok(_) => panic!("`{fragment}` must be refused, and it loaded"),
+            Err(err) => assert!(
+                shown(&err).contains(&format!("`{path}` is not a key")),
+                "{}",
+                shown(&err)
+            ),
+        }
+    }
+    load(r#"{"hooks": {}}"#, false)
+        .unwrap_or_else(|e| panic!("without owned keys nothing changes: {}", shown(&e)));
+}
+
+/// An owned path written as one key is another path, and is refused.
+#[test]
+fn an_owned_path_written_as_one_key_is_refused() {
+    match load(r#"{"permissions.allow": ["x"]}"#, true) {
+        Ok(_) => panic!("a dotted key must be refused, and it loaded"),
+        Err(err) => assert!(
+            shown(&err).contains(r#"`"permissions.allow"` is not a key"#),
+            "{}",
+            shown(&err)
+        ),
+    }
+}
+
+/// An empty fragment server has no leaf, and it would replace the shared server of its name
+/// with an entry that has no fields. Without owned keys a fragment entry still replaces the
+/// shared one.
+#[test]
+fn an_empty_fragment_server_does_not_replace_the_shared_one() {
+    const SHARED: &str = "\n[mcp_servers.shared]\ncommand = \"shared-cmd\"\n";
+    let rule = || {
+        HarnessRule::new("claude-code", "settings.json", FragmentFormat::Json)
+            .with_mcp_path("mcpServers")
+    };
+    let load_shared = |fragment: &str, rule: HarnessRule| {
+        let scratch = Scratch::new();
+        let dir = scratch.profile(fragment);
+        fs::write(dir.join("profile.toml"), format!("{MANIFEST}{SHARED}")).expect("write manifest");
+        Profile::load(&Source::Directory(dir), &LoadRules::new(vec![rule]))
+    };
+    let owned = || rule().with_owned_keys(&OWNED);
+
+    let profiles = load_shared("{}", owned())
+        .unwrap_or_else(|e| panic!("the control was refused: {}", shown(&e)));
+    let entry = profiles[0]
+        .mcp_entry("claude-code", "shared")
+        .expect("the shared entry");
+    assert_eq!(entry.field_str("command"), Some("shared-cmd"));
+
+    for (fragment, path) in [
+        (r#"{"mcpServers": {"shared": {}}}"#, "mcpServers.shared"),
+        (
+            r#"{"mcpServers": {"shared": {"env": {}}}}"#,
+            "mcpServers.shared.env",
+        ),
+        (r#"{"mcpServers": {}}"#, "mcpServers"),
+    ] {
+        match load_shared(fragment, owned()) {
+            Ok(_) => panic!("`{fragment}` must be refused, and it loaded"),
+            Err(err) => assert!(
+                shown(&err).contains(&format!("`{path}` is not a key")),
+                "{}",
+                shown(&err)
+            ),
+        }
+        load_shared(fragment, rule())
+            .unwrap_or_else(|e| panic!("without owned keys nothing changes: {}", shown(&e)));
+    }
+}
+
+/// An empty list permits no leaf, and the refusal says that instead of an empty list.
+#[test]
+fn an_empty_list_of_owned_keys_permits_no_leaf() {
+    let rule =
+        HarnessRule::new("claude-code", "settings.json", FragmentFormat::Json).with_owned_keys(&[]);
+    let scratch = Scratch::new();
+    let dir = scratch.profile(r#"{"permissions": {"allow": []}}"#);
+    let err = match Profile::load(&Source::Directory(dir), &LoadRules::new(vec![rule])) {
+        Ok(_) => panic!("an empty list must permit no leaf"),
+        Err(err) => err,
+    };
+    assert!(
+        shown(&err).contains("a profile may own no key for `claude-code`"),
+        "{}",
+        shown(&err)
     );
 }
