@@ -2,7 +2,7 @@
 
 #![allow(dead_code)] // each test file uses a different part
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use usher_probes::run::{Harness, Launcher, Unmeasured};
 use usher_testkit::ScratchHome;
@@ -29,4 +29,23 @@ pub fn hold(harness: &Harness, launcher: &Launcher<'_>) -> Result<bool, Unmeasur
 /// A claim that starts the harness through the launcher and does not hold.
 pub fn refute(harness: &Harness, launcher: &Launcher<'_>) -> Result<bool, Unmeasured> {
     hold(harness, launcher).map(|_| false)
+}
+
+/// What a test that needs `sandbox-exec` does on this host.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gate {
+    Unclassified,
+    Run,
+    Skip,
+    FailInCi,
+}
+
+/// Reads the result of a trivial `sandbox-exec` call. Not yet written.
+pub fn gate(_code: Option<i32>, _stderr: &str, _ci: bool) -> Gate {
+    Gate::Unclassified
+}
+
+/// Acts on the gate and says whether the test returns early. Not yet written.
+pub fn apply(_gate: &Gate, _test: &str, _out: &mut dyn Write) -> bool {
+    false
 }
