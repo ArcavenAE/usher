@@ -143,7 +143,9 @@ fn fragment_refuses_every_barred_path() {
             "the refusal does not name `{path}`: {text}"
         );
         assert!(
-            text.contains("may own") && text.contains("permissions.allow"),
+            text.contains("may own")
+                && text.contains("permissions.allow")
+                && text.contains("autoMode.hard_deny"),
             "the refusal does not list what a profile may own: {text}"
         );
         assert!(
@@ -231,13 +233,23 @@ fn debug_of_a_loaded_profile_holds_no_fragment_value() {
 /// path. Each row names the path the refusal gives.
 #[test]
 fn an_empty_object_outside_the_owned_paths_is_refused() {
-    for fragment in ["{}", r#"{"permissions": {}}"#, r#"{"autoMode": {}}"#] {
+    for fragment in [
+        "{}",
+        r#"{"permissions": {}}"#,
+        r#"{"autoMode": {}}"#,
+        r#"{"permissions": {"allow": {}}}"#,
+    ] {
         load(fragment, true).unwrap_or_else(|e| panic!("`{fragment}` was refused: {}", shown(&e)));
     }
     for (fragment, path) in [
         (r#"{"hooks": {}}"#, "hooks"),
         (r#"{"env": {"X": {}}}"#, "env.X"),
-        (r#"{"permissions": {"allow": {}}}"#, "permissions.allow"),
+        (r#"{"perm": {}}"#, "perm"),
+        (r#"{"auto": {}}"#, "auto"),
+        (
+            r#"{"permissions": {"allow": {"x": {}}}}"#,
+            "permissions.allow.x",
+        ),
         (
             r#"{"permissions": {"allowAll": {}}}"#,
             "permissions.allowAll",
@@ -329,7 +341,35 @@ fn an_empty_list_of_owned_keys_permits_no_leaf() {
     };
     assert!(
         shown(&err).contains("a profile may own no key for `claude-code`"),
-        "{}",
+        "the refusal does not say that no key may be owned: {}",
         shown(&err)
     );
+}
+
+/// TOML and YAML empty tables are checked as JSON ones are.
+#[test]
+fn an_empty_toml_table_or_yaml_mapping_is_refused_too() {
+    for (format, loads, refused) in [
+        (FragmentFormat::Toml, "[permissions]\n", "[hooks]\n"),
+        (FragmentFormat::Yaml, "permissions: {}\n", "hooks: {}\n"),
+    ] {
+        let rule = || {
+            LoadRules::new(vec![
+                HarnessRule::new("claude-code", "settings.json", format).with_owned_keys(&OWNED),
+            ])
+        };
+        let scratch = Scratch::new();
+        let source = Source::Directory(scratch.profile(loads));
+        Profile::load(&source, &rule())
+            .unwrap_or_else(|e| panic!("`{loads}` was refused: {}", shown(&e)));
+        scratch.profile(refused);
+        match Profile::load(&source, &rule()) {
+            Ok(_) => panic!("`{refused}` must be refused, and it loaded"),
+            Err(err) => assert!(
+                shown(&err).contains("`hooks` is not a key"),
+                "{}",
+                shown(&err)
+            ),
+        }
+    }
 }
