@@ -2,6 +2,11 @@
 //! its line. The panic is caught in-process by the other tests, so stdout is
 //! read here from a child process run with `--nocapture`.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs a child of its own test binary, never a usher command"
+)]
+
 mod common;
 
 use std::process::{Command, Output};

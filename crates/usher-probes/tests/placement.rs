@@ -116,13 +116,63 @@ fn an_ignored_test_outside_src_probes_fails_the_placement_check() {
     assert!(found.iter().any(|path| path.ends_with("tests/child.rs")));
     assert!(found.iter().any(|path| path.ends_with("src/lib.rs")));
 
-    // This crate holds none.
+    // This crate holds none, apart from the one allowed class below.
     let real = find_misplaced_ignored_tests(Path::new(env!("CARGO_MANIFEST_DIR")))
         .expect("this crate reads");
+    let unplaced: Vec<_> = real
+        .iter()
+        .filter(|path| !is_real_binary_maintainer_test(Path::new(env!("CARGO_MANIFEST_DIR")), path))
+        .collect();
     assert!(
-        real.is_empty(),
-        "ignored tests outside src/probes: {real:?}"
+        unplaced.is_empty(),
+        "ignored tests outside src/probes: {unplaced:?}"
     );
+}
+
+/// The one class of ignored test allowed outside `src/probes`: a maintainer's
+/// run against a real external binary, in a file directly under the crate's own
+/// `tests/` directory whose name ends in exactly `_real.rs`. It lives in
+/// `tests/` because the process-start scan reads all of `src`, test modules
+/// included, and a maintainer test must build a scratch home to run the real
+/// binary. The scan wins over placement: it guards against sandbox bypasses,
+/// and placement is organizational.
+fn is_real_binary_maintainer_test(crate_dir: &Path, path: &Path) -> bool {
+    path.parent() == Some(crate_dir.join("tests").as_path())
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("_real.rs"))
+}
+
+#[test]
+fn only_a_real_binary_maintainer_file_directly_under_tests_is_the_allowed_class() {
+    for allowed in [
+        "/c/tests/claude_defaults_real.rs",
+        "/c/tests/codex_home_real.rs",
+    ] {
+        assert!(
+            is_real_binary_maintainer_test(Path::new("/c"), Path::new(allowed)),
+            "{allowed}"
+        );
+    }
+    for refused in [
+        "/c/tests/child.rs",
+        "/c/tests/claude_defaults.rs",
+        "/c/tests/real.rs.txt",
+        "/c/tests/nested/claude_defaults_real.rs",
+        "/c/src/claude_defaults_real.rs",
+        "/c/src/lib.rs",
+        "/c/tests/a/tests/x_real.rs",
+        "/c/src/tests/x_real.rs",
+        "/c/tests/claude_defaults_real_x.rs",
+        "/c/tests/unreal.rs",
+        "/other/tests/claude_defaults_real.rs",
+    ] {
+        assert!(
+            !is_real_binary_maintainer_test(Path::new("/c"), Path::new(refused)),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

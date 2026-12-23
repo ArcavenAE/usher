@@ -69,6 +69,8 @@ pub struct Spec<'a> {
     pub timeout: Duration,
     /// Which harness the probe is about.
     pub harness: HarnessKind,
+    /// The directory every started process runs in; the caller's own when `None`.
+    pub working_dir: Option<&'a Path>,
 }
 
 /// The harness a probe runs against.
@@ -88,6 +90,7 @@ pub struct Launcher<'a> {
     ports: &'a [u16],
     timeout: Duration,
     harness: HarnessKind,
+    working_dir: Option<&'a Path>,
     starts: Cell<usize>,
     timed_out: Cell<bool>,
 }
@@ -102,6 +105,7 @@ impl<'a> Spec<'a> {
             localhost_ports: &[],
             timeout: DEFAULT_TIMEOUT,
             harness: HarnessKind::ClaudeCode,
+            working_dir: None,
         }
     }
 
@@ -120,6 +124,12 @@ impl<'a> Spec<'a> {
     /// Allows the run to reach exactly these localhost ports.
     pub fn localhost_ports(mut self, ports: &'a [u16]) -> Spec<'a> {
         self.localhost_ports = ports;
+        self
+    }
+
+    /// Runs every started process in `dir`, which must exist when it starts.
+    pub fn working_dir(mut self, dir: &'a Path) -> Spec<'a> {
+        self.working_dir = Some(dir);
         self
     }
 
@@ -158,6 +168,9 @@ impl Launcher<'_> {
         );
         if self.harness == HarnessKind::Codex {
             command.env("CODEX_HOME", self.scratch.codex_home());
+        }
+        if let Some(dir) = self.working_dir {
+            command.current_dir(dir);
         }
         command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
@@ -362,6 +375,7 @@ where
         ports: spec.localhost_ports,
         timeout: spec.timeout,
         harness: spec.harness,
+        working_dir: spec.working_dir,
         starts: Cell::new(0),
         timed_out: Cell::new(false),
     };

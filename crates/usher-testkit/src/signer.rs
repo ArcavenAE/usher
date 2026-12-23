@@ -21,7 +21,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Standard base64 with padding, as minisign writes its key and signature lines.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b = [
@@ -44,7 +44,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn fresh_bytes<const N: usize>() -> [u8; N] {
+pub(crate) fn fresh_bytes<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

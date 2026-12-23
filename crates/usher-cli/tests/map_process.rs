@@ -3,6 +3,11 @@
 //! store, and not in the environment record. Only its name is printed. The child runs the
 //! verb's own entry points over a scratch home, so the real home is never read or written.
 
+#![allow(
+    clippy::disallowed_types,
+    reason = "the test runs the usher binary or a helper process, never through the runner"
+)]
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
