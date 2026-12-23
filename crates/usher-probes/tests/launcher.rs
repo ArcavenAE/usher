@@ -5,7 +5,7 @@ mod common;
 
 use std::cell::Cell;
 
-use common::{fake_harness, hold};
+use common::{fake_harness, hold, skip_without_sandbox};
 use usher_probes::{
     fragment::{Date, Network},
     run::{Spec, Unmeasured, run, run_with_host_state},
@@ -18,6 +18,9 @@ fn today() -> Date {
 
 #[test]
 fn a_claim_that_started_nothing_is_not_run() {
+    if skip_without_sandbox("a_claim_that_started_nothing_is_not_run") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh").search_path(bin.as_os_str());
@@ -45,6 +48,11 @@ fn a_claim_that_started_nothing_is_not_run() {
 
 #[test]
 fn the_fragment_says_not_denied_on_a_host_that_cannot_deny_and_denied_on_one_that_can() {
+    if skip_without_sandbox(
+        "the_fragment_says_not_denied_on_a_host_that_cannot_deny_and_denied_on_one_that_can",
+    ) {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh").search_path(bin.as_os_str());
@@ -96,6 +104,11 @@ fn the_fragment_says_not_denied_on_a_host_that_cannot_deny_and_denied_on_one_tha
 #[cfg(target_os = "macos")]
 #[test]
 fn a_claim_run_through_the_launcher_records_denied_and_is_refused_by_the_profile() {
+    if skip_without_sandbox(
+        "a_claim_run_through_the_launcher_records_denied_and_is_refused_by_the_profile",
+    ) {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let spec = Spec::new("demo-probe", "fakeh").search_path(bin.as_os_str());
@@ -133,6 +146,11 @@ fn a_claim_run_through_the_launcher_records_denied_and_is_refused_by_the_profile
 #[cfg(target_os = "macos")]
 #[test]
 fn a_port_declared_on_the_spec_is_reached_through_the_launcher_and_another_is_not() {
+    if skip_without_sandbox(
+        "a_port_declared_on_the_spec_is_reached_through_the_launcher_and_another_is_not",
+    ) {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let declared = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
