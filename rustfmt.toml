@@ -1,5 +1,7 @@
-# rustfmt config: unstable features require nightly rustfmt.
-# Run: cargo +nightly fmt --all
+# rustfmt config. unstable_features, imports_granularity and group_imports work only
+# on nightly rustfmt. The pinned stable toolchain (rust-toolchain.toml) warns that it
+# cannot set them and skips them, so nothing checks the import grouping.
+# Run: cargo fmt --all (the pre-commit hook and CI run cargo fmt --all -- --check)
 
 edition = "2024"
 unstable_features = true
