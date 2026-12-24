@@ -10,15 +10,36 @@ use std::{
 };
 
 use usher_adapter_codex::{CodexRead, map_codex, reduce_config};
-use usher_core::{SettingsMap, TrustState, UsherError};
+use usher_core::{AppServer, NotObserved, ReadingStatus, SettingsMap, TrustState, UsherError};
 use usher_knowledge::KnowledgeFile;
 use usher_runner::ProcessRunner;
-use usher_testkit::ScratchHome;
+use usher_testkit::{ScratchHome, digest_tree};
 
 /// Every place a config file can carry a secret, each with its own marker.
 const MARKED: &str = r#"
 model = "kept-model"
+approval_policy = "on-request"
+sandbox_mode = "read-only"
 notify = ["marker-notify"]
+openai_base_url = "https://marker-openai@example.test"
+chatgpt_base_url = "https://marker-chatgpt@example.test"
+experimental_realtime_ws_base_url = "wss://marker-ws@example.test"
+experimental_realtime_webrtc_call_base_url = "https://marker-webrtc@example.test"
+mcp_oauth_callback_url = "https://marker-callback@example.test"
+
+[projects."/work/fixture-repo"]
+trust_level = "trusted"
+
+[agents]
+max_threads = 7
+
+[features]
+kept_switch = true
+
+[features.network_proxy]
+proxy_url = "http://marker-proxy@example.test"
+socks_url = "socks5://marker-socks@example.test"
+credentials = "marker-proxy-credentials"
 
 [shell_environment_policy.set]
 TOKEN = "marker-shell"
@@ -33,9 +54,28 @@ url = "https://user:marker-url@example.test/mcp?t=marker-query"
 bearer_token = "marker-bearer"
 http_headers = { Authorization = "marker-header" }
 http_headers_helper = "marker-helper"
+oauth_resource = "marker-resource"
 
 [mcp_servers.remote.oauth]
 client_secret = "marker-client-secret"
+callback_url = "marker-oauth-callback"
+authorization_server_issuer = "marker-issuer"
+
+[plugins.fixture.mcp_servers.one.ema_auth]
+url = "marker-ema-url"
+authorization_server_issuer = "marker-ema-issuer"
+
+[marketplaces.fixture]
+source = "https://marker-market@example.test/repo.git"
+
+[responses_api_metadata]
+anything = "marker-metadata"
+
+[desktop]
+anything = "marker-desktop"
+
+[future]
+value = "marker-future"
 
 [model_providers.fixture]
 name = "Fixture"
@@ -46,8 +86,21 @@ http_headers = { Authorization = "marker-provider-header" }
 query_params = { key = "marker-param" }
 auth = { command = "fetch", args = ["marker-auth"] }
 
+[model_providers.fixture.aws]
+auth_refresh = { command = "marker-refresh", args = ["marker-refresh-arg"] }
+credential_export = { command = "marker-export", args = ["marker-export-arg"] }
+
+[model_providers.fixture.gateway_oauth]
+authorization_url = "marker-authorize"
+token_url = "marker-token-url"
+
 [[hooks.Stop]]
 command = "marker-hook"
+
+[[hooks.Stop.hooks]]
+command = "marker-inner-hook"
+commandWindows = "marker-windows-hook"
+input = "marker-hook-input"
 
 [otel]
 exporter = { otlp-http = { endpoint = "marker-otel", headers = { k = "marker-otel-header" } } }
@@ -55,6 +108,56 @@ exporter = { otlp-http = { endpoint = "marker-otel", headers = { k = "marker-ote
 [oauthAccount]
 token = "marker-account"
 "#;
+
+/// Every place above that must be named as left out, itself or by a table holding it.
+const LEFT_OUT: [&str; 36] = [
+    "notify",
+    "openai_base_url",
+    "chatgpt_base_url",
+    "experimental_realtime_ws_base_url",
+    "experimental_realtime_webrtc_call_base_url",
+    "mcp_oauth_callback_url",
+    "features.network_proxy.proxy_url",
+    "features.network_proxy.socks_url",
+    "features.network_proxy.credentials",
+    "shell_environment_policy.set.TOKEN",
+    "mcp_servers.local.args",
+    "mcp_servers.local.env.KEY",
+    "mcp_servers.remote.url",
+    "mcp_servers.remote.bearer_token",
+    "mcp_servers.remote.http_headers.Authorization",
+    "mcp_servers.remote.http_headers_helper",
+    "mcp_servers.remote.oauth_resource",
+    "mcp_servers.remote.oauth.client_secret",
+    "mcp_servers.remote.oauth.callback_url",
+    "mcp_servers.remote.oauth.authorization_server_issuer",
+    "plugins.fixture.mcp_servers.one.ema_auth.url",
+    "marketplaces.fixture.source",
+    "responses_api_metadata.anything",
+    "desktop.anything",
+    "future.value",
+    "model_providers.fixture.base_url",
+    "model_providers.fixture.model_catalog_url",
+    "model_providers.fixture.experimental_bearer_token",
+    "model_providers.fixture.http_headers.Authorization",
+    "model_providers.fixture.query_params.key",
+    "model_providers.fixture.auth",
+    "model_providers.fixture.aws",
+    "model_providers.fixture.gateway_oauth",
+    "hooks.Stop",
+    "otel",
+    "oauthAccount",
+];
+
+/// Whether `left_out` names `path` or a table that holds it.
+fn covered(left_out: &[String], path: &str) -> bool {
+    left_out.iter().any(|k| {
+        k == path
+            || path.starts_with(&format!("{k}."))
+            || (path == "otel" && k.starts_with("otel."))
+            || (path == "oauthAccount" && k.starts_with("oauthAccount."))
+    })
+}
 
 #[test]
 fn the_reduced_config_holds_no_marked_value_and_still_names_the_keys() {
@@ -65,11 +168,36 @@ fn the_reduced_config_holds_no_marked_value_and_still_names_the_keys() {
         !reduced.text.contains("otel"),
         "the telemetry table is dropped"
     );
-    for key in [
-        "mcp_servers.local.env.KEY",
-        "model_providers.fixture.experimental_bearer_token",
+    for key in LEFT_OUT {
+        assert!(covered(&reduced.left_out, key), "{key} is named");
+    }
+    let copy: toml_edit::DocumentMut = reduced.text.parse().expect("the copy is TOML");
+    let text = |path: &[&str]| {
+        path.iter()
+            .try_fold(copy.as_item(), |item, segment| item.get(segment))
+            .map(|item| item.to_string().trim().to_string())
+    };
+    for (path, kept) in [
+        (
+            &["projects", "/work/fixture-repo", "trust_level"][..],
+            "\"trusted\"",
+        ),
+        (&["approval_policy"][..], "\"on-request\""),
+        (&["sandbox_mode"][..], "\"read-only\""),
+        (&["agents", "max_threads"][..], "7"),
+        (&["features", "kept_switch"][..], "true"),
     ] {
-        assert!(reduced.left_out.iter().any(|k| k == key), "{key} is named");
+        assert_eq!(text(path).as_deref(), Some(kept), "{path:?} is kept");
+    }
+    for (server, transport) in [("local", "command"), ("remote", "url")] {
+        let kept = text(&["mcp_servers", server, transport]).unwrap_or_default();
+        assert!(kept.len() > 2, "{server} keeps a non-empty {transport}");
+    }
+    for path in [
+        &["mcp_servers", "remote", "http_headers_helper"][..],
+        &["mcp_servers", "remote", "oauth", "client_secret"][..],
+    ] {
+        assert_ne!(text(path).as_deref(), Some("\"\""), "{path:?} is not empty");
     }
 }
 
@@ -115,7 +243,7 @@ impl Rig {
         rig.reply(
             "4",
             &format!(
-                r#"{{"id":4,"result":{{"data":[{{"cwd":"{root}","errors":[],"skills":[{{"name":"a","path":"{root}/.agents/skills/a/SKILL.md","scope":"repo","enabled":true}}]}}]}}}}"#
+                r#"{{"id":4,"result":{{"data":[{{"cwd":"{root}","errors":[],"skills":[{{"name":"a","path":"{root}/.agents/skills/a/SKILL.md","scope":"repo","enabled":true,"description":"marker-description"}}]}}]}}}}"#
             ),
         );
         let stub = r#"#!/bin/sh
@@ -124,6 +252,9 @@ echo "$@" > "$top/seen/args"
 env > "$top/seen/env"
 ls -A "$CODEX_HOME" > "$top/seen/listing"
 ls -l "$CODEX_HOME/config.toml" > "$top/seen/mode"
+ls -ld "$CODEX_HOME" > "$top/seen/dirmode"
+ls -A "$HOME" > "$top/seen/home-listing"
+ls -A "$TMPDIR" > "$top/seen/tmp-listing"
 cp "$CODEX_HOME/config.toml" "$top/seen/config.toml"
 answer() { sed "s#__HOME__#$CODEX_HOME#g" "$top/reply$1"; }
 while IFS= read -r line; do
@@ -154,14 +285,28 @@ done
     }
 
     fn map(&self) -> Result<SettingsMap, UsherError> {
+        self.map_with(&KnowledgeFile::embedded().expect("embedded"))
+    }
+
+    /// Maps the rig and checks that neither the codex home nor the repository changed.
+    fn map_with(&self, knowledge: &KnowledgeFile) -> Result<SettingsMap, UsherError> {
         let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
         let runner = ProcessRunner::with_parent_environment(vec![
             ("PATH".to_string(), path),
             ("HOME".to_string(), "/marker-real-home".to_string()),
+            ("OPENAI_API_KEY".to_string(), "marker-variable".to_string()),
+            ("CODEX_API_KEY".to_string(), "marker-variable".to_string()),
+            (
+                "CODEX_ACCESS_TOKEN".to_string(),
+                "marker-variable".to_string(),
+            ),
+            ("CODEX_HOME".to_string(), "marker-variable".to_string()),
+            ("MARVEL_SOCKET".to_string(), "marker-variable".to_string()),
         ]);
-        let embedded = KnowledgeFile::embedded().expect("embedded");
-        map_codex(
-            &embedded,
+        let digests = || ["real", "repo"].map(|dir| digest_tree(&self.path(dir)).expect("digest"));
+        let before = digests();
+        let mapped = map_codex(
+            knowledge,
             &runner,
             &CodexRead {
                 harness_version: "0.160.1",
@@ -170,7 +315,12 @@ done
                 repo: Some(self.path("repo")),
                 state_dir: &self.path("state"),
             },
-        )
+        );
+        assert!(
+            before == digests(),
+            "the home and the repository are unchanged"
+        );
+        mapped
     }
 
     fn state_is_empty(&self) -> bool {
@@ -192,6 +342,11 @@ fn only_a_reduced_private_config_is_given_to_codex_and_then_removed() {
         "{}",
         rig.seen("mode")
     );
+    assert!(
+        rig.seen("dirmode").starts_with("drwx------"),
+        "{}",
+        rig.seen("dirmode")
+    );
     assert!(rig.seen("config.toml").contains("kept-model"));
     assert!(!rig.seen("config.toml").contains("marker-"));
     let env = rig.seen("env");
@@ -200,9 +355,32 @@ fn only_a_reduced_private_config_is_given_to_codex_and_then_removed() {
         "{env}"
     );
     assert!(
-        !env.contains("marker-real-home"),
-        "the real HOME is not passed"
+        !env.contains("marker-"),
+        "nothing is inherited but PATH: {env}"
     );
+    let value = |name: &str| {
+        env.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}=")))
+            .map(PathBuf::from)
+    };
+    for line in env.lines() {
+        let name = line.split('=').next().unwrap_or_default();
+        assert!(
+            ["PATH", "HOME", "TMPDIR", "CODEX_HOME", "PWD", "SHLVL", "_"].contains(&name),
+            "the child got {name}"
+        );
+    }
+    let state = fs::canonicalize(rig.path("state")).expect("state");
+    let dirs = ["HOME", "TMPDIR", "CODEX_HOME"].map(|name| value(name).expect(name));
+    for dir in &dirs {
+        assert!(
+            dir.starts_with(&state) || dir.starts_with(rig.path("state")),
+            "{dir:?} is in the state directory"
+        );
+    }
+    assert!(dirs[0] != dirs[1] && dirs[1] != dirs[2] && dirs[0] != dirs[2]);
+    assert_eq!(rig.seen("home-listing"), "", "HOME starts empty");
+    assert_eq!(rig.seen("tmp-listing"), "", "TMPDIR starts empty");
     assert!(!format!("{map:?}").contains("marker-"));
     assert!(
         map.readings
@@ -225,6 +403,7 @@ fn the_map_names_the_real_home_trust_and_the_repository_skills() {
     assert_eq!(model.source_path, rig.path("real/config.toml"));
     assert_eq!(map.trust.map(|t| t.state), Some(TrustState::NotTrusted));
     assert_eq!(map.loaded_skills.len(), 1, "the project skill is loaded");
+    assert!(!format!("{:?}", map.loaded_skills).contains("marker-description"));
 }
 
 #[test]
@@ -241,10 +420,12 @@ fn a_failed_config_read_is_an_error_and_leaves_no_copy() {
     let rig = Rig::new("model = \"kept-model\"\n");
     rig.reply(
         "2",
-        r#"{"id":2,"error":{"code":-32603,"message":"fixture failure"}}"#,
+        r#"{"id":2,"error":{"code":-32603,"message":"marker-codex-message"}}"#,
     );
     let refused = rig.map().expect_err("refused");
     assert!(refused.to_string().contains("config/read"), "{refused}");
+    assert!(refused.to_string().contains("-32603"), "{refused}");
+    assert!(!format!("{refused} {refused:?}").contains("marker-codex-message"));
     assert!(rig.state_is_empty());
 }
 
@@ -271,4 +452,122 @@ fn a_link_to_another_file_name_is_not_copied() {
     assert!(refused.to_string().contains("link"), "{refused}");
     assert!(!format!("{refused:?}").contains("marker-planted"));
     assert!(Path::new(&rig.path("state")).exists() && rig.state_is_empty());
+}
+
+/// An app server that never starts.
+struct Failing;
+
+impl AppServer for Failing {
+    fn exchange(
+        &self,
+        _env: &[(&str, &str)],
+        _requests: &[(&str, serde_json::Value)],
+        _deadline: std::time::Duration,
+    ) -> Result<Vec<Result<serde_json::Value, String>>, String> {
+        Err("the server did not answer in time".to_string())
+    }
+}
+
+#[test]
+fn a_server_that_fails_leaves_no_copy() {
+    let rig = Rig::new("model = \"kept-model\"\n");
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let refused = map_codex(
+        &embedded,
+        &Failing,
+        &CodexRead {
+            harness_version: "0.160.1",
+            codex_home: &rig.path("real"),
+            directory: &rig.path("repo"),
+            repo: None,
+            state_dir: &rig.path("state"),
+        },
+    )
+    .expect_err("refused");
+    assert!(refused.to_string().contains("in time"), "{refused}");
+    assert!(rig.state_is_empty());
+}
+
+#[test]
+fn a_key_left_out_is_not_shown_as_the_persons_setting() {
+    let rig = Rig::new("notify = [\"marker-notify\"]\n");
+    let user = r#"{"type":"user","file":"__HOME__/config.toml"}"#;
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"notify":["stand-in-value"]}},"origins":{{"notify.0":{{"name":{user}}}}},"layers":[{{"name":{user},"config":{{"notify":["stand-in-value"]}}}}]}}}}"#
+        ),
+    );
+    let knowledge = KnowledgeFile::parse(
+        r#"schema_version = 6
+sequence = 30
+
+[[item]]
+id = "codex.fx-notify"
+harness = "codex"
+layer = "fast"
+class = "settings-keys"
+versions = ">=0.160.1, <1.0.0"
+summary = "A fixture key."
+reference = { kind = "vendor-docs", locator = "https://example.test/docs/notify" }
+last_verified = 2026-11-20
+settings_key = { key = "notify", merge = "scalar", sensitive = false, scopes = ["any"] }
+"#,
+    )
+    .expect("fixture");
+    let map = rig.map_with(&knowledge).expect("a map");
+    let notify: Vec<_> = map.readings.iter().filter(|r| r.key == "notify").collect();
+    assert_eq!(notify.len(), 1, "named once");
+    assert_eq!(notify[0].value, None);
+    assert_ne!(notify[0].status, ReadingStatus::InEffect);
+    assert!(
+        notify[0]
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("not given to codex")),
+        "{:?}",
+        notify[0].note
+    );
+}
+
+#[test]
+fn a_codex_home_with_no_config_file_is_still_mapped() {
+    let rig = Rig::new("");
+    fs::rename(rig.path("real/config.toml"), rig.path("set-aside.toml")).expect("set aside");
+    rig.map().expect("a map");
+    assert!(rig.state_is_empty());
+}
+
+#[test]
+fn skills_that_could_not_be_read_are_said_to_be_unread() {
+    let rig = Rig::new("");
+    rig.reply(
+        "4",
+        r#"{"id":4,"error":{"code":-32601,"message":"fixture"}}"#,
+    );
+    let map = rig.map().expect("a map");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::SkillsNotRead(_))),
+        "an empty list is not read as no skills"
+    );
+}
+
+#[test]
+fn a_link_to_a_config_file_is_followed() {
+    let rig = Rig::new("model = \"kept-model\"\n");
+    fs::create_dir_all(rig.path("dotfiles")).expect("dir");
+    fs::rename(
+        rig.path("real/config.toml"),
+        rig.path("dotfiles/config.toml"),
+    )
+    .expect("move");
+    std::os::unix::fs::symlink(
+        rig.path("dotfiles/config.toml"),
+        rig.path("real/config.toml"),
+    )
+    .expect("link");
+    rig.map().expect("a map");
+    assert!(rig.seen("config.toml").contains("kept-model"));
 }

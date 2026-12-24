@@ -15,6 +15,8 @@ fn knowledge() -> KnowledgeFile {
     let keys = [
         "approval_policy",
         "approvals_reviewer",
+        "sandbox_mode",
+        "web_search",
         "model",
         "features.guardianv2",
         "features.code_mode",
@@ -93,23 +95,33 @@ fn limited() -> Value {
     one_layer(json!({
         "approval_policy": "never",
         "approvals_reviewer": "user",
-        "features": {"guardianv2": false},
+        "sandbox_mode": "danger-full-access",
+        "web_search": "live",
+        "features": {"guardianv2": false, "code_mode": true},
         "model": "scratch-model",
     }))
 }
+
+const LIMITABLE: [&str; 6] = [
+    "approval_policy",
+    "approvals_reviewer",
+    "sandbox_mode",
+    "web_search",
+    "features.guardianv2",
+    "features.code_mode",
+];
 
 #[test]
 fn a_requirement_that_limits_a_value_leaves_it_not_decided() {
     let requirements = json!({"requirements": {
         "allowedApprovalPolicies": ["on-request"],
         "allowedApprovalsReviewers": ["auto_review"],
+        "allowedSandboxModes": ["read-only"],
+        "allowedWebSearchModes": ["cached"],
+        "featureRequirements": {"code_mode": false},
     }});
     let map = mapped(&limited(), Some(&requirements));
-    for key in [
-        "approval_policy",
-        "approvals_reviewer",
-        "features.guardianv2",
-    ] {
+    for key in LIMITABLE {
         assert_eq!(
             status(&map, key, "user"),
             ReadingStatus::NotDecided,
@@ -122,8 +134,20 @@ fn a_requirement_that_limits_a_value_leaves_it_not_decided() {
 #[test]
 fn a_failed_requirements_read_leaves_the_limitable_keys_not_decided() {
     let map = mapped(&limited(), None);
+    for key in LIMITABLE {
+        assert_eq!(
+            status(&map, key, "user"),
+            ReadingStatus::NotDecided,
+            "{key}"
+        );
+    }
+    let provider = one_layer(json!({"model_providers": {"fixture": {"name": "Fixture"}}}));
     assert_eq!(
-        status(&map, "approval_policy", "user"),
+        status(
+            &mapped(&provider, None),
+            "model_providers.fixture.name",
+            "user"
+        ),
         ReadingStatus::NotDecided
     );
     assert_eq!(status(&map, "model", "user"), ReadingStatus::InEffect);
@@ -165,9 +189,21 @@ fn a_list_without_element_origins_is_not_credited_to_a_layer() {
 fn a_switch_codex_keeps_under_a_higher_table_is_not_called_shadowed() {
     for feature in ["code_mode", "multi_agent_v2", "network_proxy", "sleep_tool"] {
         let table = json!({"features": {feature: {"option": true}}});
+        let mut origins = serde_json::Map::new();
+        origins.insert(
+            format!("features.{feature}.enabled"),
+            json!({"name": user()}),
+        );
+        origins.insert(
+            format!("features.{feature}.option"),
+            json!({"name": project()}),
+        );
+        if feature == "network_proxy" {
+            origins.insert(format!("features.{feature}"), json!({"name": user()}));
+        }
         let reply = json!({
             "config": {"features": {feature: {"enabled": true, "option": true}}},
-            "origins": {},
+            "origins": origins,
             "layers": [
                 {"name": project(), "config": table},
                 {"name": user(), "config": {"features": {feature: true}}},
@@ -214,7 +250,41 @@ fn a_trusted_record_with_a_disabled_project_layer_is_not_confirmed() {
         0,
         json!({"name": project(), "config": {}, "disabledReason": "untrusted"}),
     );
-    assert_eq!(state(&reply), Some(TrustState::NotChecked));
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let trust = read_trust(&embedded, VERSION, &reply, Path::new(ROOT)).expect("a reading");
+    assert_eq!(trust.state, TrustState::NotChecked);
+    assert!(trust.note.is_some(), "not checked says why");
+}
+
+#[test]
+fn a_repository_cannot_vouch_for_itself() {
+    let record = json!({"projects": {ROOT: {"trust_level": "trusted"}}});
+    let reply = json!({
+        "config": record,
+        "origins": {},
+        "layers": [
+            {"name": project(), "config": record},
+            {"name": user(), "config": {}},
+        ],
+    });
+    assert_eq!(state(&reply), Some(TrustState::NotRecorded));
+}
+
+#[test]
+fn a_record_in_the_system_layer_counts_and_names_that_file() {
+    let record = json!({"projects": {ROOT: {"trust_level": "trusted"}}});
+    let reply = json!({
+        "config": record,
+        "origins": {},
+        "layers": [
+            {"name": user(), "config": {}},
+            {"name": {"type": "system", "file": "/etc/codex/config.toml"}, "config": record},
+        ],
+    });
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let trust = read_trust(&embedded, VERSION, &reply, Path::new(ROOT)).expect("a reading");
+    assert_eq!(trust.state, TrustState::Trusted);
+    assert_eq!(trust.source_path, Path::new("/etc/codex/config.toml"));
 }
 
 #[test]
@@ -243,6 +313,7 @@ fn only_the_repository_skills_are_reported_and_without_their_text() {
         skill("a", "/work/fixture-repo/.agents/skills/a/SKILL.md", "repo"),
         skill("b", "/work/fixture-repo/.codex/skills/b/SKILL.md", "repo"),
         skill("c", "/home/fixture/.codex/skills/c/SKILL.md", "user"),
+        skill("x", "/work/fixture-repo-other/.agents/skills/x/SKILL.md", "repo"),
     ]}]});
     let found = project_skills(&result, Path::new(ROOT));
     let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();

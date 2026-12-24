@@ -1939,8 +1939,17 @@ fn trust_of(record: Option<&str>) -> (Option<usher_core::TrustState>, String) {
             &record.replace("__ROOT__", &root),
         );
     }
+    let state_file = rig.home().join(".claude.json");
+    let before = usher_testkit::digest_tree(&state_file).expect("digest");
     let map = rig.seed_map(&[]);
+    let after = usher_testkit::digest_tree(&state_file).expect("digest");
+    assert!(before == after, "the state file is never written");
     let shown = format!("{map:?}");
+    if let Some(trust) = &map.trust
+        && trust.state == usher_core::TrustState::NotChecked
+    {
+        assert!(trust.note.is_some(), "not checked says why");
+    }
     (map.trust.map(|trust| trust.state), shown)
 }
 

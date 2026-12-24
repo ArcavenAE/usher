@@ -115,6 +115,8 @@ pub struct SkippedLayer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotObserved {
+    /// The harness did not say which skills it loads; the reason names the request.
+    SkillsNotRead(String),
     /// Command-line settings and flags at launch.
     CommandLine,
     /// The values of the settings `env` object.

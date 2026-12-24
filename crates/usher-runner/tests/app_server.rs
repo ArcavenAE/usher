@@ -12,19 +12,36 @@ use usher_core::AppServer;
 use usher_runner::ProcessRunner;
 use usher_testkit::ScratchHome;
 
+const PLANTED: [&str; 5] = [
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "CODEX_HOME",
+    "MARVEL_SOCKET",
+];
+
 fn runner(scratch: &ScratchHome, script: &str) -> ProcessRunner {
     let bin = scratch.root().join("bin");
     fs::create_dir_all(&bin).expect("bin");
     fs::write(bin.join("codex"), script).expect("stub");
     fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).expect("mode");
-    ProcessRunner::with_parent_environment(vec![
-        (
-            "PATH".to_string(),
-            format!("{}:/usr/bin:/bin", bin.display()),
-        ),
-        ("HOME".to_string(), "/marker-real-home".to_string()),
-        ("XDG_CONFIG_HOME".to_string(), "/marker-xdg".to_string()),
-    ])
+    ProcessRunner::with_parent_environment(
+        [
+            (
+                "PATH".to_string(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            ),
+            ("HOME".to_string(), "/marker-real-home".to_string()),
+            ("XDG_CONFIG_HOME".to_string(), "/marker-xdg".to_string()),
+        ]
+        .into_iter()
+        .chain(
+            PLANTED
+                .iter()
+                .map(|name| ((*name).to_string(), "marker-planted-variable".to_string())),
+        )
+        .collect(),
+    )
 }
 
 #[test]
@@ -46,12 +63,26 @@ fn the_child_gets_path_and_the_named_pairs_only() {
     let env = fs::read_to_string(seen).expect("the child's environment");
     assert!(env.contains("HOME=/tmp/fixture-home"));
     assert!(!env.contains("marker-"), "{env}");
+    let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+    for name in &names {
+        assert!(
+            ["PATH", "HOME", "PWD", "SHLVL", "_"].contains(name),
+            "the child got {name}"
+        );
+    }
+    assert!(names.contains(&"PATH") && names.contains(&"HOME"));
 }
 
 #[test]
 fn a_server_that_does_not_answer_is_stopped_at_the_deadline() {
     let scratch = ScratchHome::new().expect("scratch");
-    let server = runner(&scratch, "#!/bin/sh\nsleep 30\n");
+    let (own, child) = (scratch.root().join("pid"), scratch.root().join("child"));
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nsleep 30 &\necho $! > '{}'\nwait\n",
+        own.display(),
+        child.display()
+    );
+    let server = runner(&scratch, &script);
     let started = Instant::now();
     let refused = server
         .exchange(
@@ -62,4 +93,16 @@ fn a_server_that_does_not_answer_is_stopped_at_the_deadline() {
         .expect_err("no answer");
     assert!(refused.contains("in time"), "{refused}");
     assert!(started.elapsed() < Duration::from_secs(10));
+    for file in [own, child] {
+        let pid: i32 = fs::read_to_string(&file)
+            .expect("the stub wrote its pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
+        });
+        assert!(gone, "process {pid} is still running");
+    }
 }
