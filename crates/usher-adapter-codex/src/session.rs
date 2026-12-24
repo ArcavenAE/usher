@@ -363,7 +363,14 @@ pub fn map_codex(
     let repo = read.repo.as_deref();
     map.trust = repo.and_then(|root| read_trust(knowledge, read.harness_version, &result, root));
     match skills {
-        Ok(skills) => map.loaded_skills = project_skills(&skills, repo.unwrap_or(read.directory)),
+        Ok(skills) => {
+            map.loaded_skills = project_skills(&skills, repo.unwrap_or(read.directory));
+            if reports_errors(&skills) {
+                map.not_observed.push(NotObserved::SkillsNotRead(
+                    "skills/list reported errors, so the list may be short".to_string(),
+                ));
+            }
+        }
         Err(why) => map.not_observed.push(NotObserved::SkillsNotRead(format!(
             "skills/list failed with {why}"
         ))),
@@ -372,6 +379,18 @@ pub fn map_codex(
     withhold(&mut map, &reduced.left_out, &copy.join("config.toml"));
     restore_paths(&mut map, &copy, read.codex_home);
     Ok(map)
+}
+
+/// Whether any directory of a `skills/list` result carries an error entry. codex's own
+/// message is not kept.
+fn reports_errors(result: &Value) -> bool {
+    result
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("errors").and_then(Value::as_array))
+        .any(|errors| !errors.is_empty())
 }
 
 /// Marks every key the copy left out: no value, and said to be left out. A key codex did
