@@ -250,7 +250,7 @@ impl Rig {
         let stub = r#"#!/bin/sh
 top="$(dirname "$0")/.."
 ls -A . > "$top/seen/cwd-listing"
-( cd .. && for f in .git/HEAD .hg; do [ -e "$f" ] && echo "$f"; done ) > "$top/seen/above-listing"
+( cd .. && for f in .git/HEAD .hg meta/root; do [ -e "$f" ] && echo "$f"; done ) > "$top/seen/above-listing"
 echo "$@" > "$top/seen/args"
 pwd -P > "$top/seen/pwd"
 env > "$top/seen/env"
@@ -1007,8 +1007,14 @@ fn codex_is_started_where_the_walk_stops_below_the_real_home() {
         for repository in repositories {
             git(&rig, repository);
         }
-        map_from(&rig, "u/.codex", directory);
+        let map = map_from(&rig, "u/.codex", directory);
         assert_ne!(rig.seen("args"), "", "{directory}: codex was started");
+        assert!(
+            !map.not_observed
+                .iter()
+                .any(|n| matches!(n, NotObserved::CodexNotRun(_))),
+            "{directory}: no false note"
+        );
     }
 }
 
@@ -1018,7 +1024,14 @@ fn codex_is_started_where_the_walk_stops_below_the_real_home() {
 fn the_walk_at_start_ends_inside_the_private_directory() {
     for (config, markers) in [
         ("", &[".git/HEAD"][..]),
-        ("project_root_markers = [\".hg\"]\n", &[".hg"][..]),
+        (
+            "project_root_markers = [\".hg\"]\n",
+            &[".git/HEAD", ".hg"][..],
+        ),
+        (
+            "project_root_markers = [\"meta/root\"]\n",
+            &[".git/HEAD", "meta/root"][..],
+        ),
     ] {
         let rig = Rig::new(config);
         rig.map().expect("a map");
@@ -1027,4 +1040,94 @@ fn the_walk_at_start_ends_inside_the_private_directory() {
             assert!(above.lines().any(|l| l == *marker), "{marker} in {above:?}");
         }
     }
+}
+
+#[test]
+fn codex_is_not_started_by_links_or_the_users_own_markers() {
+    use std::os::unix::fs::symlink;
+    let refused = |rig: &Rig, home: &str, directory: &str, case: &str| {
+        let map = map_from(rig, home, directory);
+        assert_eq!(rig.seen("args"), "", "{case}: codex was not started");
+        assert!(
+            map.not_observed
+                .iter()
+                .any(|n| matches!(n, NotObserved::CodexNotRun(_))),
+            "{case}: the map says why"
+        );
+    };
+
+    let rig = Rig::new("");
+    fs::create_dir_all(rig.path("u/.codex")).expect("home");
+    symlink(rig.path("u"), rig.path("link")).expect("link");
+    refused(&rig, "u/.codex", "link", "the directory is a link");
+
+    let rig = Rig::new("");
+    fs::create_dir_all(rig.path("dotfiles/codex")).expect("home");
+    fs::create_dir_all(rig.path("u")).expect("dir");
+    symlink(rig.path("dotfiles/codex"), rig.path("u/.codex")).expect("link");
+    refused(&rig, "dotfiles/codex", "u", "the home is a link");
+
+    // codex walks the path as written, so the link's parent is on the walk.
+    let rig = Rig::new("");
+    git(&rig, "u");
+    fs::create_dir_all(rig.path("elsewhere/plain")).expect("dir");
+    symlink(rig.path("elsewhere/plain"), rig.path("u/linked")).expect("link");
+    refused(
+        &rig,
+        "u/.codex",
+        "u/linked",
+        "a link below the home's parent",
+    );
+
+    let rig = Rig::new("");
+    fs::create_dir_all(rig.path("u/.codex")).expect("home");
+    fs::write(
+        rig.path("u/.codex/config.toml"),
+        "project_root_markers = [\".hg\"]\n",
+    )
+    .expect("config");
+    fs::create_dir_all(rig.path("u/.hg")).expect("marker");
+    git(&rig, "u/work/repo");
+    refused(&rig, "u/.codex", "u/work/repo", "the user's own marker");
+
+    let rig = Rig::new("");
+    git(&rig, "u");
+    fs::create_dir_all(rig.path("u/work/plain/.git")).expect("no HEAD");
+    refused(&rig, "u/.codex", "u/work/plain", "a .git without HEAD");
+}
+
+#[test]
+fn an_empty_marker_list_reads_the_directory_alone() {
+    let rig = Rig::new("");
+    git(&rig, "u");
+    fs::create_dir_all(rig.path("u/.codex")).expect("home");
+    fs::write(
+        rig.path("u/.codex/config.toml"),
+        "project_root_markers = []\n",
+    )
+    .expect("config");
+    map_from(&rig, "u/.codex", "u/work/plain");
+    assert_ne!(rig.seen("args"), "", "codex was started");
+}
+
+#[test]
+fn a_marker_that_points_elsewhere_is_left_out() {
+    for marker in ["/marker-abs", "../marker-up", "a/../../marker-up", ""] {
+        let reduced =
+            reduce_config(&format!("project_root_markers = [\"{marker}\"]\n")).expect("parses");
+        assert!(!reduced.text.contains("project_root_markers"), "{marker}");
+        assert!(reduced.left_out.iter().any(|k| k == "project_root_markers"));
+    }
+    let rig = Rig::new("");
+    let outside = rig.path("marker-outside");
+    fs::write(
+        rig.path("real/config.toml"),
+        format!("project_root_markers = [\"{}\"]\n", outside.display()),
+    )
+    .expect("config");
+    rig.map().expect("a map");
+    assert!(
+        !outside.exists(),
+        "nothing is made outside usher's directory"
+    );
 }
