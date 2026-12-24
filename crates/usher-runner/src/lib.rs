@@ -186,10 +186,19 @@ impl AppServer for ProcessRunner {
         command.stderr(Stdio::null());
         // The server reads config from its working directory, so it never gets the
         // caller's: the HOME it is given, or the root directory when it is given none.
-        match env.iter().find(|(n, _)| *n == "HOME") {
-            Some((_, home)) if Path::new(home).is_dir() => command.current_dir(home),
-            Some(_) => return Err("the app server's HOME directory is missing".to_string()),
-            None => command.current_dir("/"),
+        let mut homes = env.iter().filter(|(n, _)| *n == "HOME");
+        match (homes.next(), homes.next()) {
+            (_, Some(_)) => {
+                return Err("the app server's HOME is given more than once".to_string());
+            }
+            (Some((_, home)), None) if !Path::new(home).is_absolute() => {
+                return Err("the app server's HOME is not an absolute path".to_string());
+            }
+            (Some((_, home)), None) if !Path::new(home).is_dir() => {
+                return Err("the app server's HOME directory is missing".to_string());
+            }
+            (Some((_, home)), None) => command.current_dir(home),
+            (None, _) => command.current_dir("/"),
         };
         // Its own group, stopped as a group. A helper that makes a group of its own,
         // as codex's git helper does, is not reached by this.

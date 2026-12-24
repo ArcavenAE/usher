@@ -454,13 +454,11 @@ pub fn map_codex(
     }
     let repo = read.repo.as_deref();
     map.trust = repo.and_then(|root| read_trust(knowledge, read.harness_version, &result, root));
-    if let (Some(root), Some(trust)) = (repo, map.trust.as_mut()) {
-        let root = root.display().to_string();
-        let key = print_path(&["projects".to_string(), root, "trust_level".to_string()]);
-        if reduced.left_out.contains(&key) {
-            trust.state = TrustState::NotChecked;
-            trust.note = Some("usher did not give codex this record".to_string());
-        }
+    if let (Some(root), Some(trust)) = (repo, map.trust.as_mut())
+        && record_left_out(root, &reduced.left_out)
+    {
+        trust.state = TrustState::NotChecked;
+        trust.note = Some("usher did not give codex this record".to_string());
     }
     match skills {
         Ok(skills) => {
@@ -576,32 +574,39 @@ fn drop_session_flags(map: &mut SettingsMap) {
     }
 }
 
-/// `text` with every mention of the directory `from`, as whole path components, naming
-/// `to` instead.
+/// `text` with each mention of the copy's config file, as a word of its own, naming the
+/// real one instead. codex's messages name that file; nothing else in free text is read
+/// as a path.
 fn renamed(text: &str, from: &str, to: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find(from) {
-        let after = &rest[at + from.len()..];
-        let mut next = after.chars();
-        let longer = match next.next() {
-            Some('.') => next.next().is_some_and(char::is_alphanumeric),
-            Some(c) => c.is_alphanumeric() || c == '-' || c == '_',
-            None => false,
+        let before = text[..text.len() - rest.len() + at].chars().next_back();
+        let mut after = rest[at + from.len()..].chars();
+        let starts = before.is_none_or(char::is_whitespace);
+        let ends = match after.next() {
+            None => true,
+            Some('.') => after.next().is_none_or(char::is_whitespace),
+            Some(c) => c.is_whitespace(),
         };
         out.push_str(&rest[..at]);
-        out.push_str(if longer { from } else { to });
-        rest = after;
+        out.push_str(if starts && ends { to } else { from });
+        rest = &rest[at + from.len()..];
     }
     out.push_str(rest);
     out
 }
 
-fn rename_value(value: &mut Value, from: &str, to: &str) {
+/// A string that is as a whole a path inside the copy names the real home instead.
+fn restore_value(value: &mut Value, copy: &Path, real: &Path) {
     match value {
-        Value::String(text) => *text = renamed(text, from, to),
-        Value::Array(items) => items.iter_mut().for_each(|v| rename_value(v, from, to)),
-        Value::Object(map) => map.values_mut().for_each(|v| rename_value(v, from, to)),
+        Value::String(text) => {
+            if let Ok(rest) = Path::new(text.as_str()).strip_prefix(copy) {
+                *text = real.join(rest).display().to_string();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| restore_value(v, copy, real)),
+        Value::Object(map) => map.values_mut().for_each(|v| restore_value(v, copy, real)),
         _ => {}
     }
 }
@@ -613,12 +618,12 @@ fn restore_paths(map: &mut SettingsMap, copy: &Path, real: &Path) {
             *path = real.join(rest);
         }
     };
-    let (from, to) = (copy.display().to_string(), real.display().to_string());
+    let file = |home: &Path| home.join("config.toml").display().to_string();
+    let (from, to) = (file(copy), file(real));
     for reading in &mut map.readings {
         restore(&mut reading.source_path);
-        reading.key = renamed(&reading.key, &from, &to);
         if let Some(value) = &mut reading.value {
-            rename_value(value, &from, &to);
+            restore_value(value, copy, real);
         }
         if let Some(note) = &mut reading.note {
             *note = renamed(note, &from, &to);
@@ -633,6 +638,30 @@ fn restore_paths(map: &mut SettingsMap, copy: &Path, real: &Path) {
     for skill in &mut map.loaded_skills {
         restore(&mut skill.path);
     }
+}
+
+/// The paths codex may have recorded `root` under: the resolved one first, then as given.
+fn spellings(root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(resolved) = fs::canonicalize(root)
+        && resolved != root
+    {
+        roots.insert(0, resolved);
+    }
+    roots
+}
+
+/// Whether the copy left out the trust record of `root` under either spelling, or a table
+/// that holds it.
+fn record_left_out(root: &Path, left_out: &[String]) -> bool {
+    spellings(root).iter().any(|root| {
+        let key = print_path(&[
+            "projects".to_string(),
+            root.display().to_string(),
+            "trust_level".to_string(),
+        ]);
+        left_out.iter().any(|left| under(&key, left))
+    })
 }
 
 /// The trust state of `root` by the trust key only, from the highest enabled layer that is
@@ -651,13 +680,7 @@ pub fn read_trust(
         .keys()
         .first()?;
     let layers = layers(result).ok()?;
-    // codex records a directory by its resolved path or by the path as given.
-    let mut roots = vec![root.to_path_buf()];
-    if let Ok(resolved) = fs::canonicalize(root)
-        && resolved != root
-    {
-        roots.insert(0, resolved);
-    }
+    let roots = spellings(root);
     let found: Vec<(Option<&str>, PathBuf)> = roots
         .iter()
         .filter_map(|root| {
