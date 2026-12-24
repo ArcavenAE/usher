@@ -1233,3 +1233,78 @@ fn only_the_copys_own_paths_are_put_back() {
     assert_eq!(reason.matches(&real).count(), 2, "{reason}");
     assert!(!reason.contains("codex-read-"), "{reason}");
 }
+
+/// Maps `u/work/plain` with the real home at `u/.codex`, whose config lists `marker`, and
+/// with `made` present under `u`. Returns whether codex was started and why it was not.
+fn walk_with(marker: &str, made: &str) -> (bool, String) {
+    let rig = Rig::new("");
+    fs::create_dir_all(rig.path("u/.codex")).expect("home");
+    let value = serde_json::to_string(marker).expect("a string");
+    fs::write(
+        rig.path("u/.codex/config.toml"),
+        format!("project_root_markers = [{value}]\n"),
+    )
+    .expect("config");
+    if let Some(folder) = made.strip_suffix('/') {
+        fs::create_dir_all(rig.path("u").join(folder)).expect("folder");
+    } else {
+        let file = rig.path("u").join(made);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("parent");
+        fs::write(file, "x").expect("file");
+    }
+    let map = map_from(&rig, "u/.codex", "u/work/plain");
+    let why = map.not_observed.iter().find_map(|n| match n {
+        NotObserved::CodexNotRun(why) => Some(why.clone()),
+        _ => None,
+    });
+    (!rig.seen("args").is_empty(), why.unwrap_or_default())
+}
+
+// codex joins a marker to each directory and normalizes the result by its text alone.
+#[test]
+fn a_marker_is_read_as_codex_normalizes_it() {
+    for (marker, made) in [
+        ("root.flag/", "root.flag"),
+        ("root.flag/.", "root.flag"),
+        ("./root.flag", "root.flag"),
+        ("absent/../root.flag", "root.flag"),
+        ("meta//root.flag", "meta/root.flag"),
+        ("meta/./root.flag", "meta/root.flag"),
+        // Only the exact name `.git` asks for a HEAD.
+        ("./.git", ".git/"),
+        (".git/", ".git/"),
+    ] {
+        let (started, why) = walk_with(marker, made);
+        assert!(!started, "{marker}: codex would walk to the real home");
+        assert!(why.contains("codex home"), "{marker}: {why}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_marker_that_differs_in_case_is_found_as_codex_finds_it() {
+    let (started, why) = walk_with("Root.Flag", "root.flag");
+    assert!(!started && why.contains("codex home"), "{why}");
+}
+
+// A map made from other markers than the user's would not be true.
+#[test]
+fn codex_is_not_started_for_a_marker_usher_cannot_carry() {
+    for marker in [
+        "",
+        ".",
+        "absent/..",
+        "/abs",
+        "../up",
+        "a/../../up",
+        "~",
+        "~/x",
+        "home",
+        "Home/x",
+        ".CODEX",
+    ] {
+        let (started, why) = walk_with(marker, "unrelated");
+        assert!(!started, "{marker:?}: codex was started");
+        assert!(why.contains("project_root_markers"), "{marker:?}: {why}");
+    }
+}
