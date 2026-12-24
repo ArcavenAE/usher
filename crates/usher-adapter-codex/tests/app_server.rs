@@ -249,6 +249,7 @@ impl Rig {
         );
         let stub = r#"#!/bin/sh
 top="$(dirname "$0")/.."
+ls -A . > "$top/seen/cwd-listing"
 echo "$@" > "$top/seen/args"
 pwd -P > "$top/seen/pwd"
 env > "$top/seen/env"
@@ -600,9 +601,15 @@ fn an_error_entry_in_skills_list_is_not_read_as_no_skills() {
 // Comments travel with a parsed value, and a comment can hold a token.
 #[test]
 fn a_comment_beside_a_kept_value_is_not_copied() {
-    let config = "model = \"kept-model\" # marker-comment\nproject_root_markers = [\n  \".git\", # marker-in-list\n]\n\n[features]\nkept_switch = true # marker-switch\n";
+    let config = "model = \"kept-model\" # marker-comment\nproject_root_markers = [\n  \".git\", # marker-after-first\n  # marker-between\n  \".hg\", # marker-after-last\n]\n\n[agents]\nmax_threads = 7 # marker-number\n\n[features]\nkept_switch = true # marker-switch\n";
     let reduced = reduce_config(config).expect("the file parses");
-    assert!(reduced.text.contains("kept-model") && reduced.text.contains(".git"));
+    for kept in ["kept-model", ".git", ".hg", "max_threads = 7"] {
+        assert!(
+            reduced.text.contains(kept),
+            "{kept} stays: {}",
+            reduced.text
+        );
+    }
     assert!(
         !format!("{reduced:?}").contains("marker-"),
         "{}",
@@ -610,25 +617,54 @@ fn a_comment_beside_a_kept_value_is_not_copied() {
     );
 }
 
+/// Each top level key with a closed set, and one value of its set.
+const CLOSED: [(&str, &str); 12] = [
+    ("approval_policy", "on-request"),
+    ("approvals_reviewer", "user"),
+    ("sandbox_mode", "read-only"),
+    ("web_search", "cached"),
+    ("model_reasoning_effort", "high"),
+    ("model_reasoning_summary", "concise"),
+    ("model_verbosity", "low"),
+    ("forced_login_method", "api"),
+    ("cli_auth_credentials_store", "keyring"),
+    ("file_opener", "vscode"),
+    ("personality", "friendly"),
+    ("service_tier", "fast"),
+];
+
 #[test]
 fn a_value_outside_its_closed_set_is_left_out() {
-    for key in [
-        "approval_policy",
-        "approvals_reviewer",
-        "sandbox_mode",
-        "web_search",
-        "model_reasoning_effort",
-        "model_reasoning_summary",
-        "model_verbosity",
-        "forced_login_method",
-        "cli_auth_credentials_store",
-        "file_opener",
-        "personality",
-        "service_tier",
-    ] {
-        let reduced = reduce_config(&format!("{key} = \"marker-choice\"\n")).expect("parses");
-        assert!(!reduced.text.contains("marker-"), "{key}");
-        assert!(reduced.left_out.iter().any(|k| k == key), "{key} is named");
+    let nested = [
+        ("[projects.\"/p\"]\ntrust_level", "projects./p.trust_level"),
+        (
+            "[model_providers.fixture]\nwire_api",
+            "model_providers.fixture.wire_api",
+        ),
+    ];
+    let top = CLOSED.map(|(key, _)| (key, key));
+    for (written, name) in top.into_iter().chain(nested) {
+        let reduced = reduce_config(&format!("{written} = \"marker-choice\"\n")).expect("parses");
+        assert!(!reduced.text.contains("marker-"), "{name}");
+        assert!(
+            reduced.left_out.iter().any(|k| k.replace('"', "") == name),
+            "{name} is named: {:?}",
+            reduced.left_out
+        );
+    }
+}
+
+#[test]
+fn a_value_inside_its_closed_set_is_kept() {
+    let nested = [
+        ("[projects.\"/p\"]\ntrust_level", "trusted"),
+        ("[projects.\"/q\"]\ntrust_level", "untrusted"),
+        ("[model_providers.fixture]\nwire_api", "responses"),
+    ];
+    for (written, value) in CLOSED.into_iter().chain(nested) {
+        let reduced = reduce_config(&format!("{written} = \"{value}\"\n")).expect("parses");
+        assert!(reduced.text.contains(value), "{written} {value} stays");
+        assert!(reduced.left_out.is_empty(), "{:?}", reduced.left_out);
     }
 }
 
@@ -693,6 +729,25 @@ fn a_lower_layer_is_not_in_effect_when_the_users_value_was_left_out() {
 }
 
 #[test]
+fn a_higher_layer_stays_in_effect_when_the_users_value_was_left_out() {
+    let rig = Rig::new("notify = [\"mine\"]\n");
+    let project = r#"{"type":"project","dotCodexFolder":"/p/.codex"}"#;
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"notify":["theirs"]}},"origins":{{"notify.0":{{"name":{project}}}}},"layers":[{{"name":{project},"config":{{"notify":["theirs"]}}}},{{"name":{USER},"config":{{}}}}]}}}}"#
+        ),
+    );
+    let map = rig.map_with(&listing(&["notify"])).expect("a map");
+    let row = map
+        .readings
+        .iter()
+        .find(|r| r.key == "notify" && r.layer == "project")
+        .expect("the project row");
+    assert_eq!(row.status, ReadingStatus::InEffect);
+}
+
+#[test]
 fn a_skill_switch_usher_did_not_pass_on_is_not_stated() {
     let off = Rig::new("[[skills.config]]\npath = \"/x\"\nenabled = false\n");
     let map = off.map().expect("a map");
@@ -743,7 +798,7 @@ fn a_string_that_only_shares_the_copys_prefix_is_not_rewritten() {
 #[test]
 fn a_directory_usher_cannot_prove_it_made_is_left_alone() {
     let rig = Rig::new("");
-    let other = rig.path("state/codex-read-archive");
+    let other = rig.path("state/codex-read-1-1-1");
     fs::create_dir_all(&other).expect("dir");
     fs::write(other.join("kept"), "x").expect("file");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
@@ -771,6 +826,37 @@ fn a_failed_requirements_read_is_said_for_the_whole_map() {
 }
 
 #[test]
+fn a_requirements_reply_with_no_field_is_said_for_the_whole_map() {
+    let rig = Rig::new("");
+    rig.reply("3", r#"{"id":3,"result":{}}"#);
+    let map = rig.map().expect("a map");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::RequirementsNotRead(_)))
+    );
+}
+
+#[test]
+fn no_requirements_and_plugins_off_are_not_said() {
+    for reply in [
+        r#"{"id":3,"result":{"requirements":null}}"#,
+        r#"{"id":3,"result":{"requirements":{"featureRequirements":{"plugins":false}}}}"#,
+    ] {
+        let rig = Rig::new("");
+        rig.reply("3", reply);
+        let map = rig.map().expect("a map");
+        assert!(
+            !map.not_observed.iter().any(|n| matches!(
+                n,
+                NotObserved::RequirementsNotRead(_) | NotObserved::PluginsForcedByRequirement
+            )),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn a_requirement_that_forces_plugins_is_said() {
     let rig = Rig::new("");
     rig.reply(
@@ -786,12 +872,18 @@ fn a_requirement_that_forces_plugins_is_said() {
 
 #[test]
 fn hook_trust_tables_give_no_rows() {
-    let rig = Rig::new("[hooks.state.\"/p/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:x\"\n");
+    let rig = Rig::new(
+        "[hooks.state.\"/p/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:x\"\n\n[[hooks.Stop]]\ncommand = \"x\"\n",
+    );
     let map = rig.map().expect("a map");
     assert!(
         !map.readings
             .iter()
             .any(|r| r.key.starts_with("hooks.state"))
+    );
+    assert!(
+        map.readings.iter().any(|r| r.key.starts_with("hooks.Stop")),
+        "another hook is still named"
     );
 }
 
@@ -805,6 +897,8 @@ fn the_server_starts_in_usher_s_own_directory() {
         "{}",
         rig.seen("pwd")
     );
+    let found = fs::read_to_string(rig.path("seen/cwd-listing")).expect("listed");
+    assert_eq!(found, "", "the working directory starts empty");
 }
 
 // usher forces plugins off with a session flag; it is not the person's setting.
@@ -829,4 +923,25 @@ fn the_flag_usher_passed_is_not_shown_as_a_setting() {
     assert_eq!(rows.len(), 1, "the person's row only");
     assert_eq!(rows[0].layer, "user");
     assert_eq!(rows[0].status, ReadingStatus::NotDecided);
+    assert!(rows[0].note.is_some());
+}
+
+// A trust level outside its set is not given to codex, so codex cannot report the record.
+#[test]
+fn a_record_usher_did_not_pass_on_is_not_checked() {
+    let rig = Rig::new("");
+    let root = rig.path("repo").display().to_string();
+    fs::write(
+        rig.path("real/config.toml"),
+        format!("[projects.\"{root}\"]\ntrust_level = \"marker-level\"\n"),
+    )
+    .expect("config");
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{}},"origins":{{}},"layers":[{{"name":{USER},"config":{{}}}}]}}}}"#
+        ),
+    );
+    let map = rig.map().expect("a map");
+    assert_eq!(map.trust.map(|t| t.state), Some(TrustState::NotChecked));
 }

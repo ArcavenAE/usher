@@ -416,3 +416,26 @@ fn a_requirements_reply_without_the_field_is_a_failed_read() {
         ReadingStatus::NotDecided
     );
 }
+
+#[test]
+fn a_linked_worktree_with_no_record_is_not_checked() {
+    let scratch = usher_testkit::ScratchHome::new().expect("scratch");
+    let root = scratch.root().join("tree");
+    std::fs::create_dir_all(&root).expect("dir");
+    std::fs::write(
+        root.join(".git"),
+        "gitdir: /work/main/.git/worktrees/tree\n",
+    )
+    .expect("file");
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let trust = read_trust(&embedded, VERSION, &one_layer(json!({})), &root).expect("a reading");
+    assert_eq!(trust.state, TrustState::NotChecked);
+    assert!(trust.note.is_some(), "not checked says why");
+}
+
+#[test]
+fn an_untrusted_record_with_an_enabled_project_layer_is_not_confirmed() {
+    let record = json!({"projects": {ROOT: {"trust_level": "untrusted"}}});
+    let reply = two_layers((project(), json!({})), (user(), record));
+    assert_eq!(state(&reply), Some(TrustState::NotChecked));
+}

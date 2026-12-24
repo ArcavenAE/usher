@@ -107,16 +107,25 @@ fn a_server_that_does_not_answer_is_stopped_at_the_deadline() {
     }
 }
 
-/// The exchange against `script`, with `params`, under a two second deadline.
-fn refused_in_time(script: &str, params: serde_json::Value) -> String {
+/// The exchange against `script`, with `params`, under a deadline and within a limit, in
+/// seconds.
+fn refused_within(script: &str, params: serde_json::Value, deadline: u64, limit: u64) -> String {
     let scratch = ScratchHome::new().expect("scratch");
     let server = runner(&scratch, script);
     let started = Instant::now();
     let refused = server
-        .exchange(&[], &[("config/read", params)], Duration::from_secs(2))
+        .exchange(
+            &[],
+            &[("config/read", params)],
+            Duration::from_secs(deadline),
+        )
         .expect_err("no usable answer");
-    assert!(started.elapsed() < Duration::from_secs(8), "{refused}");
+    assert!(started.elapsed() < Duration::from_secs(limit), "{refused}");
     refused
+}
+
+fn refused_in_time(script: &str, params: serde_json::Value) -> String {
+    refused_within(script, params, 2, 8)
 }
 
 const ANSWER_INIT: &str = "#!/bin/sh\nread -r l\necho '{\"id\":1,\"result\":{}}'\n";
@@ -127,7 +136,11 @@ fn a_flood_of_other_lines_does_not_pass_the_deadline() {
     let script = format!(
         "{ANSWER_INIT}l=\"[$(head -c 50000 /dev/zero | tr '\\0' 1 | sed 's/1/1,/g')1]\"\nyes \"$l\" | head -n 2000\nsleep 30\n"
     );
-    refused_in_time(&script, serde_json::json!({}));
+    let refused = refused_within(&script, serde_json::json!({}), 1, 3);
+    assert!(
+        refused.contains("config/read") && refused.contains("in time"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -141,4 +154,24 @@ fn a_line_over_the_limit_is_refused() {
 fn a_server_that_stops_reading_does_not_block_the_write() {
     let script = format!("{ANSWER_INIT}sleep 30\n");
     refused_in_time(&script, serde_json::json!({"big": "x".repeat(4_000_000)}));
+}
+
+// codex repeats a config of up to 1 MiB in its answer more than once.
+#[test]
+fn an_answer_of_four_megabytes_is_accepted() {
+    let scratch = ScratchHome::new().expect("scratch");
+    let script = format!(
+        "{ANSWER_INIT}read -r l\nread -r l\nprintf '{{\"id\":2,\"result\":\"'\nhead -c 4000000 /dev/zero | tr '\\0' a\necho '\"}}'\nsleep 30\n"
+    );
+    let answers = runner(&scratch, &script)
+        .exchange(
+            &[],
+            &[("config/read", serde_json::json!({}))],
+            Duration::from_secs(10),
+        )
+        .expect("an exchange");
+    assert_eq!(
+        answers[0].as_ref().map(|v| v.as_str().map(str::len)),
+        Ok(Some(4_000_000))
+    );
 }

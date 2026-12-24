@@ -1984,3 +1984,43 @@ fn a_state_file_that_cannot_be_read_leaves_trust_not_checked() {
     assert!(!shown.contains("fixture-broken-marker"));
     assert_eq!(trust_of(None).0, Some(TrustState::NotChecked));
 }
+
+// A FIFO with no writer must not hang the read.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_types, reason = "the test makes a FIFO")]
+fn a_state_file_that_is_a_fifo_is_not_checked() {
+    let rig = Rig::new();
+    let state = rig.home().join(".claude.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&state)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (done, mapped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(rig.seed_map(&[]).trust));
+    let trust = mapped
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the map ends");
+    assert_eq!(
+        trust.map(|t| t.state),
+        Some(usher_core::TrustState::NotChecked)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_state_file_is_still_read() {
+    let rig = Rig::new();
+    let root = rig.repo.display().to_string();
+    let real = rig.home().join("dotfiles/claude.json");
+    rig.write(
+        &real,
+        &serde_json::json!({"projects": {root: {"hasTrustDialogAccepted": true}}}).to_string(),
+    );
+    std::os::unix::fs::symlink(&real, rig.home().join(".claude.json")).expect("link");
+    assert_eq!(
+        rig.seed_map(&[]).trust.map(|t| t.state),
+        Some(usher_core::TrustState::Trusted)
+    );
+}
