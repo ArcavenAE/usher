@@ -14,7 +14,20 @@
     reason = "usher-runner is the one production spawner"
 )]
 
-use std::process::{Command, Stdio};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
+use serde_json::{Value, json};
 
 use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
@@ -52,6 +65,9 @@ pub const ENV_ALLOWLIST: &[&str] = &[
     "MISE_CACHE_DIR",
     "MISE_STATE_DIR",
 ];
+
+/// The one app server usher starts, only through [`AppServer`] and against a reduced copy.
+pub const APP_SERVER_ARGV: [&str; 2] = ["codex", "app-server"];
 
 /// Programs whose allowed invocation is the table entry and nothing more.
 const EXACT_PROGRAMS: &[&str] = &["brew"];
@@ -152,10 +168,86 @@ impl Runner for ProcessRunner {
 impl AppServer for ProcessRunner {
     fn exchange(
         &self,
-        _env: &[(&str, &str)],
-        _requests: &[(&str, serde_json::Value)],
-        _deadline: std::time::Duration,
-    ) -> Result<Vec<Result<serde_json::Value, String>>, String> {
-        Err("not implemented".to_string())
+        env: &[(&str, &str)],
+        requests: &[(&str, Value)],
+        deadline: Duration,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        let mut command = Command::new(APP_SERVER_ARGV[0]);
+        command.args(&APP_SERVER_ARGV[1..]);
+        command.env_clear();
+        // Of the inherited environment the server gets `PATH` and nothing else.
+        if let Some((_, path)) = self.parent.iter().find(|(n, _)| n == "PATH") {
+            command.env("PATH", path);
+        }
+        command.envs(env.iter().copied());
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::null());
+        // Its own group, so whatever it starts is stopped with it.
+        command.process_group(0);
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("the app server could not start: {}", e.kind()))?;
+        let answers = converse(&mut child, requests, Instant::now() + deadline);
+        if let Ok(group) = i32::try_from(child.id()) {
+            // Fails only when the whole group has already exited.
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        let _ = child.wait();
+        answers
     }
+}
+
+/// The handshake and then each request in turn, one JSON object per line. An error reply
+/// gives its code only; the server's message can quote the files it read.
+fn converse(
+    child: &mut Child,
+    requests: &[(&str, Value)],
+    end: Instant,
+) -> Result<Vec<Result<Value, String>>, String> {
+    let mut input = child.stdin.take().ok_or("the app server has no input")?;
+    let output = child.stdout.take().ok_or("the app server has no output")?;
+    let (send, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut ask = |id: usize, method: &str, params: &Value| {
+        let mut message = json!({"id": id, "method": method});
+        if !params.is_null() {
+            message["params"] = params.clone();
+        }
+        writeln!(input, "{message}").map_err(|_| "the app server closed its input".to_string())?;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let line = lines
+                .recv_timeout(left)
+                .map_err(|_| format!("the app server did not answer {method} in time"))?;
+            let Ok(reply) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if reply.get("id").and_then(Value::as_u64) != Some(id as u64) {
+                continue;
+            }
+            if id == 1 {
+                // The notification that ends the handshake. A closed pipe shows on the next ask.
+                let _ = writeln!(input, "{}", json!({"method": "initialized"}));
+            }
+            if let Some(result) = reply.get("result") {
+                return Ok::<_, String>(Ok(result.clone()));
+            }
+            let code = reply["error"]["code"].as_i64().unwrap_or_default();
+            return Ok(Err(format!("error code {code}")));
+        }
+    };
+    let client = json!({"clientInfo": {"name": "usher", "version": env!("CARGO_PKG_VERSION")}});
+    ask(1, "initialize", &client)?.map_err(|e| format!("initialize failed with {e}"))?;
+    let mut answers = Vec::new();
+    for (index, (method, params)) in requests.iter().enumerate() {
+        answers.push(ask(index + 2, method, params)?);
+    }
+    Ok(answers)
 }
