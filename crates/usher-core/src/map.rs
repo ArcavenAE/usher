@@ -119,6 +119,8 @@ pub enum NotObserved {
     RequirementsNotRead(String),
     /// A requirement forces plugins on, so the harness may have dialled out at start.
     PluginsForcedByRequirement,
+    /// codex was not started, for this reason.
+    CodexNotRun(String),
     /// Managed config and requirements delivered by a vendor's cloud need a sign-in.
     CloudManagedConfig,
     /// The harness did not say which skills it loads; the reason names the request.

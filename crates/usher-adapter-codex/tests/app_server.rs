@@ -250,6 +250,7 @@ impl Rig {
         let stub = r#"#!/bin/sh
 top="$(dirname "$0")/.."
 ls -A . > "$top/seen/cwd-listing"
+( cd .. && for f in .git/HEAD .hg; do [ -e "$f" ] && echo "$f"; done ) > "$top/seen/above-listing"
 echo "$@" > "$top/seen/args"
 pwd -P > "$top/seen/pwd"
 env > "$top/seen/env"
@@ -944,4 +945,86 @@ fn a_record_usher_did_not_pass_on_is_not_checked() {
     );
     let map = rig.map().expect("a map");
     assert_eq!(map.trust.map(|t| t.state), Some(TrustState::NotChecked));
+}
+
+/// Maps `directory` with the codex home at `home`, both under the rig.
+fn map_from(rig: &Rig, home: &str, directory: &str) -> SettingsMap {
+    fs::create_dir_all(rig.path(home)).expect("home");
+    fs::create_dir_all(rig.path(directory)).expect("directory");
+    let path = format!("{}:/usr/bin:/bin", rig.path("bin").display());
+    let runner = ProcessRunner::with_parent_environment(vec![("PATH".to_string(), path)]);
+    map_codex(
+        &KnowledgeFile::embedded().expect("embedded"),
+        &runner,
+        &CodexRead {
+            harness_version: "0.160.1",
+            codex_home: &rig.path(home),
+            directory: &rig.path(directory),
+            repo: None,
+            state_dir: &rig.path("state"),
+        },
+    )
+    .expect("a map")
+}
+
+fn git(rig: &Rig, directory: &str) {
+    fs::create_dir_all(rig.path(directory).join(".git")).expect("git");
+    fs::write(
+        rig.path(directory).join(".git/HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .expect("head");
+}
+
+// codex reads `.codex` from every directory up to the project root, and skips one only
+// when it is its own home. Its home is the copy, so the real one is not skipped.
+#[test]
+fn codex_is_not_started_where_it_would_read_the_real_home() {
+    for (directory, repository) in [("u", None), ("u/work/plain", Some("u"))] {
+        let rig = Rig::new("");
+        if let Some(repository) = repository {
+            git(&rig, repository);
+        }
+        let map = map_from(&rig, "u/.codex", directory);
+        assert_eq!(rig.seen("args"), "", "{directory}: codex was not started");
+        assert!(
+            map.not_observed
+                .iter()
+                .any(|n| matches!(n, NotObserved::CodexNotRun(why) if why.contains("codex home"))),
+            "{directory}: the map says why"
+        );
+        assert!(map.readings.is_empty() && rig.state_is_empty());
+    }
+}
+
+#[test]
+fn codex_is_started_where_the_walk_stops_below_the_real_home() {
+    for (directory, repositories) in [
+        ("u/work/repo/sub", &["u", "u/work/repo"][..]),
+        ("u/work/plain", &[][..]),
+    ] {
+        let rig = Rig::new("");
+        for repository in repositories {
+            git(&rig, repository);
+        }
+        map_from(&rig, "u/.codex", directory);
+        assert_ne!(rig.seen("args"), "", "{directory}: codex was started");
+    }
+}
+
+// At start codex walks up from its own working directory, so a project root has to be
+// met before the walk leaves usher's private directory.
+#[test]
+fn the_walk_at_start_ends_inside_the_private_directory() {
+    for (config, markers) in [
+        ("", &[".git/HEAD"][..]),
+        ("project_root_markers = [\".hg\"]\n", &[".hg"][..]),
+    ] {
+        let rig = Rig::new(config);
+        rig.map().expect("a map");
+        let above = rig.seen("above-listing");
+        for marker in markers {
+            assert!(above.lines().any(|l| l == *marker), "{marker} in {above:?}");
+        }
+    }
 }
