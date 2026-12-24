@@ -1,17 +1,26 @@
 //! The reader of one `config/read` reply.
 //!
-//! Which layer applies: the layer codex names as the key's origin, and without an origin
-//! for the key itself, the highest enabled layer that holds it. A list has origins per
-//! element only, which codex leaves behind from lower layers, so a list follows the second
-//! rule. Values are kept only for keys knowledge marks readable (AD-8). Trust records
-//! (`projects`) are not shown.
+//! Which layer applies: for a list or a table in the highest enabled layer that holds the
+//! key, that layer; codex leaves origins of lower layers behind, so none of them counts
+//! against it. For a single value, the layer codex names as the key's origin, unless a
+//! higher layer holds a list or a table there. The answer must also agree with the value
+//! in the reply's effective `config`. Where any of this fails the key is not decided:
+//! a managed requirement, another spelling of the key or a reply usher does not
+//! understand can all cause it.
+//!
+//! Values are kept only for keys knowledge marks readable (AD-8), and never for a list
+//! that holds a table, whose keys knowledge cannot vouch for. Trust records (`projects`
+//! and `hooks.state`) are not shown.
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
+use nix::{errno::Errno, fcntl::OFlag};
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, TableLike};
 use usher_core::{
@@ -34,8 +43,8 @@ const KNOWN_LAYERS: [&str; 9] = [
     "system",
     "user",
 ];
-/// The table that holds trust records.
-const TRUST_TABLE: &str = "projects";
+/// The tables that hold trust records: directories codex trusts, and hooks it trusts.
+const TRUST_TABLES: [&[&str]; 2] = [&["projects"], &["hooks", "state"]];
 const DEPTH_LIMIT: usize = 8;
 /// The largest project config file the cross-check opens.
 const FILE_LIMIT: u64 = 1024 * 1024;
@@ -44,7 +53,14 @@ const UNLISTED: &str = "key not marked readable";
 const CREDENTIAL: &str = "credential key; not opened";
 const TOO_DEEP: &str = "deeper keys not listed (depth limit 8)";
 const TABLE: &str = "codex merges tables across layers; not decided";
-const IGNORED: &str = "declared in this file and ignored: codex does not report it for this layer";
+const NOT_REPORTED: &str = "declared in this file; codex did not report the key for this layer";
+const VERSION_UNPARSED: &str = "codex version not known, so no key is marked readable";
+const VERSION_UNCOVERED: &str = "harness knowledge lists no codex settings keys for this version";
+const HOLDS_TABLE: &str = "the list holds a table; value not kept";
+const NO_ORIGIN: &str = "codex names no layer for this value; a managed requirement may set it";
+const OTHER_ORIGIN: &str = "codex names a layer that does not hold this value; not decided";
+const BELOW_AGGREGATE: &str = "codex names a layer below a higher list or table; not decided";
+const DIFFERS: &str = "codex does not report this as the value in use; not decided";
 
 /// One layer of the reply.
 struct Layer<'a> {
@@ -68,16 +84,25 @@ enum Found<'a> {
     Named(&'static str),
 }
 
+/// Which layer applies for a key.
+#[derive(Clone, Copy)]
+enum Winner {
+    Layer(usize),
+    Undecided(&'static str),
+}
+
 /// Turns the `result` of a `config/read` reply, asked with `includeLayers`, into the
 /// settings map of that directory.
 ///
-/// Values appear only for keys knowledge marks readable and not sensitive (AD-8). Each
+/// Values appear only for keys knowledge marks readable and not sensitive (AD-8). The
+/// harness version is left out of the map when it does not parse. Each
 /// project layer's `config.toml` is read as the cross-check, so a key codex ignores there
 /// is shown as declared and not read.
 ///
 /// # Errors
 ///
-/// A reply without layers, or with a layer that has no name, is refused.
+/// A reply without layers, with a layer that has no name, or with a project layer that
+/// names no absolute folder, is refused.
 pub fn map_config_read(
     knowledge: &KnowledgeFile,
     harness_version: &str,
@@ -91,6 +116,11 @@ pub fn map_config_read(
             .filter_map(|item| item.settings_key())
             .collect(),
         None => Vec::new(),
+    };
+    let unlisted = match &version {
+        None => VERSION_UNPARSED,
+        Some(_) if listed.is_empty() => VERSION_UNCOVERED,
+        Some(_) => UNLISTED,
     };
 
     let mut skipped_layers = Vec::new();
@@ -108,9 +138,15 @@ pub fn map_config_read(
             });
         }
         if let Some(config) = layer.config {
-            walk(config, &mut Vec::new(), &listed, &mut |path, found| {
-                keys.entry(path).or_default().push((rank, found));
-            });
+            walk(
+                config,
+                &mut Vec::new(),
+                &listed,
+                unlisted,
+                &mut |path, found| {
+                    keys.entry(path).or_default().push((rank, found));
+                },
+            );
         }
     }
 
@@ -141,28 +177,34 @@ pub fn map_config_read(
                 continue;
             }
         };
-        walk(&declared, &mut Vec::new(), &listed, &mut |path, _| {
-            if layer.config.is_some_and(|config| holds(config, &path)) {
-                return;
-            }
-            let reading = SettingReading {
-                key: print_path(&path),
-                layer: layer.kind.to_string(),
-                source_path: layer.source.clone(),
-                method: ReadingMethod::Rebuilt,
-                status: ReadingStatus::Unread,
-                entry_index: None,
-                value: None,
-                note: Some(IGNORED.to_string()),
-            };
-            rows.push((path, rank, reading));
-        });
+        walk(
+            &declared,
+            &mut Vec::new(),
+            &listed,
+            unlisted,
+            &mut |path, _| {
+                if layer.config.is_some_and(|config| holds(config, &path)) {
+                    return;
+                }
+                let reading = SettingReading {
+                    key: print_path(&path),
+                    layer: layer.kind.to_string(),
+                    source_path: layer.source.clone(),
+                    method: ReadingMethod::Rebuilt,
+                    status: ReadingStatus::Unread,
+                    entry_index: None,
+                    value: None,
+                    note: Some(NOT_REPORTED.to_string()),
+                };
+                rows.push((path, rank, reading));
+            },
+        );
     }
     rows.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
 
     Ok(SettingsMap {
         harness: HARNESS.to_string(),
-        harness_version: Some(harness_version.to_string()),
+        harness_version: version.map(|_| harness_version.to_string()),
         readings: rows.into_iter().map(|row| row.2).collect(),
         skipped_layers,
         not_observed,
@@ -193,6 +235,12 @@ fn layers(result: &Value) -> Result<Vec<Layer<'_>>, UsherError> {
             let Some(kind) = name.get("type").and_then(Value::as_str) else {
                 return Err(refused("every layer is named", "a layer has no name"));
             };
+            if kind == "project" && !has_absolute_folder(name) {
+                return Err(refused(
+                    "a project layer names its folder",
+                    "a project layer has no absolute `dotCodexFolder`",
+                ));
+            }
             Ok(Layer {
                 name,
                 kind,
@@ -202,6 +250,13 @@ fn layers(result: &Value) -> Result<Vec<Layer<'_>>, UsherError> {
             })
         })
         .collect()
+}
+
+/// Whether a project layer names a folder usher can read without guessing where from.
+fn has_absolute_folder(name: &Value) -> bool {
+    name.get("dotCodexFolder")
+        .and_then(Value::as_str)
+        .is_some_and(|folder| Path::new(folder).is_absolute())
 }
 
 /// Where a layer comes from. Empty when the layer names no place.
@@ -221,13 +276,15 @@ fn walk<'a>(
     table: &'a Map<String, Value>,
     path: &mut Vec<String>,
     listed: &[&'a SettingsKeyFact],
+    unlisted: &'static str,
     report: &mut impl FnMut(Vec<String>, Found<'a>),
 ) {
     for (name, value) in table {
-        if path.is_empty() && name == TRUST_TABLE {
+        path.push(name.clone());
+        if TRUST_TABLES.iter().any(|trust| path == trust) {
+            path.pop();
             continue;
         }
-        path.push(name.clone());
         let fact = listed.iter().find(|fact| matches_key(fact.key(), path));
         if KnowledgeFile::is_credential_key(name) {
             report(path.clone(), Found::Named(CREDENTIAL));
@@ -239,10 +296,10 @@ fn walk<'a>(
                     if path.len() >= DEPTH_LIMIT {
                         report(path.clone(), Found::Named(TOO_DEEP));
                     } else {
-                        walk(child, path, listed, report);
+                        walk(child, path, listed, unlisted, report);
                     }
                 }
-                _ => report(path.clone(), Found::Named(UNLISTED)),
+                _ => report(path.clone(), Found::Named(unlisted)),
             }
         }
         path.pop();
@@ -255,32 +312,77 @@ fn matches_key(key: &str, path: &[String]) -> bool {
         && key.split('.').zip(path).all(|(k, p)| k == "*" || k == p)
 }
 
-/// The rank of the layer that applies for a key, if any enabled layer holds it.
+/// The layer that applies for a key. `None` when no enabled layer holds it, or when no
+/// holder has a value usher reads.
 fn winner(
     result: &Value,
     layers: &[Layer<'_>],
     path: &[String],
     holders: &[(usize, Found<'_>)],
-) -> Option<usize> {
-    let origin = result
-        .get("origins")
-        .and_then(|origins| origins.get(path.join(".")))
-        .and_then(|origin| origin.get("name"));
-    let mut enabled = holders
+) -> Option<Winner> {
+    let enabled: Vec<(usize, &Value)> = holders
         .iter()
-        .map(|holder| holder.0)
-        .filter(|&rank| layers[rank].disabled.is_none());
-    enabled
-        .clone()
-        .find(|&rank| origin == Some(layers[rank].name))
-        .or_else(|| enabled.next())
+        .filter_map(|&(rank, found)| match found {
+            Found::Listed(_, value) if layers[rank].disabled.is_none() => Some((rank, value)),
+            _ => None,
+        })
+        .collect();
+    let &(highest, value) = enabled.first()?;
+    // A table's own row says it is not decided, and it replaces what is below it.
+    if value.is_object() {
+        return Some(Winner::Layer(highest));
+    }
+    let (rank, value) = if value.is_array() {
+        (highest, value)
+    } else {
+        let Some(origin) = result
+            .get("origins")
+            .and_then(|origins| origins.get(path.join(".")))
+            .and_then(|origin| origin.get("name"))
+        else {
+            return Some(Winner::Undecided(NO_ORIGIN));
+        };
+        let Some(at) = enabled
+            .iter()
+            .position(|&(rank, _)| layers[rank].name == origin)
+        else {
+            return Some(Winner::Undecided(OTHER_ORIGIN));
+        };
+        if enabled[..at]
+            .iter()
+            .any(|(_, higher)| higher.is_array() || higher.is_object())
+        {
+            return Some(Winner::Undecided(BELOW_AGGREGATE));
+        }
+        enabled[at]
+    };
+    if effective(result, path) == Some(value) {
+        Some(Winner::Layer(rank))
+    } else {
+        Some(Winner::Undecided(DIFFERS))
+    }
+}
+
+/// The value codex says it uses at `path`.
+fn effective<'a>(result: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(result.get("config")?, |value, segment| value.get(segment))
+}
+
+/// Whether a value is a list with a table anywhere inside it.
+fn holds_table(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.is_object() || holds_table(item))
+    })
 }
 
 fn reading(
     path: &[String],
     layer: &Layer<'_>,
     rank: usize,
-    winner: Option<usize>,
+    winner: Option<Winner>,
     found: Found<'_>,
 ) -> SettingReading {
     let listed = match found {
@@ -288,7 +390,7 @@ fn reading(
         Found::Named(_) => None,
     };
     let table = listed.is_some_and(|(_, value)| value.is_object());
-    let (status, note) = if layer.disabled.is_some() {
+    let (status, mut note) = if layer.disabled.is_some() {
         (ReadingStatus::Unread, None)
     } else if !layer.known() {
         (ReadingStatus::NotChecked, Some(UNKNOWN_LAYER))
@@ -296,14 +398,22 @@ fn reading(
         (ReadingStatus::ValueNotRead, Some(note))
     } else if table {
         (ReadingStatus::NotDecided, Some(TABLE))
-    } else if winner == Some(rank) {
-        (ReadingStatus::InEffect, None)
-    } else if winner.is_some_and(|winner| rank < winner) {
-        (ReadingStatus::Unread, None)
     } else {
-        (ReadingStatus::Shadowed, None)
+        match winner {
+            Some(Winner::Undecided(why)) => (ReadingStatus::NotDecided, Some(why)),
+            Some(Winner::Layer(winner)) if winner == rank => (ReadingStatus::InEffect, None),
+            Some(Winner::Layer(winner)) if rank < winner => (ReadingStatus::Unread, None),
+            _ => (ReadingStatus::Shadowed, None),
+        }
     };
     let shown = matches!(status, ReadingStatus::InEffect | ReadingStatus::Shadowed);
+    let mut value = listed
+        .filter(|(fact, _)| shown && !fact.sensitive())
+        .map(|(_, value)| value);
+    if value.is_some_and(holds_table) {
+        value = None;
+        note = Some(HOLDS_TABLE);
+    }
     SettingReading {
         key: print_path(path),
         layer: layer.kind.to_string(),
@@ -311,9 +421,7 @@ fn reading(
         method: ReadingMethod::HarnessReported,
         status,
         entry_index: None,
-        value: listed
-            .filter(|(fact, _)| shown && !fact.sensitive())
-            .map(|(_, value)| value.clone()),
+        value: value.cloned(),
         note: note.map(str::to_string),
     }
 }
@@ -321,21 +429,45 @@ fn reading(
 /// The names a project config file declares, with every value dropped. `None` when there
 /// is no file. The reason for a failure never quotes the file.
 fn declared(path: &Path) -> Result<Option<Map<String, Value>>, String> {
-    let found = match fs::symlink_metadata(path) {
-        Ok(found) => found,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(why) => return Err(format!("cannot be opened: {}", why.kind())),
+    let Some(text) = project_text(path)? else {
+        return Ok(None);
     };
-    // A repository can plant a link or a pipe here.
-    if !found.is_file() {
-        return Err("is not a regular file".to_string());
-    }
-    if found.len() > FILE_LIMIT {
-        return Err("is larger than 1 MiB".to_string());
-    }
-    let text = fs::read_to_string(path).map_err(|why| format!("cannot be read: {}", why.kind()))?;
     let document: DocumentMut = text.parse().map_err(|_| "is not valid TOML".to_string())?;
     Ok(Some(names(document.as_table(), 0)))
+}
+
+/// The text of a project config file. A repository controls what is here, so the file is
+/// opened once without following a link and without waiting on a pipe, the opened file is
+/// the one checked, and no more than the limit plus one byte is read. A link in a parent
+/// directory is still followed.
+fn project_text(path: &Path) -> Result<Option<String>, String> {
+    let not_regular = || "is not a regular file".to_string();
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(why) if why.raw_os_error() == Some(Errno::ELOOP as i32) => return Err(not_regular()),
+        Err(why) => return Err(format!("cannot be opened: {}", why.kind())),
+    };
+    let found = file
+        .metadata()
+        .map_err(|why| format!("cannot be read: {}", why.kind()))?;
+    if !found.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|why| format!("cannot be read: {}", why.kind()))?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err("is larger than 1 MiB".to_string());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "is not UTF-8 text".to_string())
 }
 
 fn names(table: &dyn TableLike, depth: usize) -> Map<String, Value> {
