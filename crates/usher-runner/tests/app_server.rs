@@ -106,3 +106,39 @@ fn a_server_that_does_not_answer_is_stopped_at_the_deadline() {
         assert!(gone, "process {pid} is still running");
     }
 }
+
+/// The exchange against `script`, with `params`, under a two second deadline.
+fn refused_in_time(script: &str, params: serde_json::Value) -> String {
+    let scratch = ScratchHome::new().expect("scratch");
+    let server = runner(&scratch, script);
+    let started = Instant::now();
+    let refused = server
+        .exchange(&[], &[("config/read", params)], Duration::from_secs(2))
+        .expect_err("no usable answer");
+    assert!(started.elapsed() < Duration::from_secs(8), "{refused}");
+    refused
+}
+
+const ANSWER_INIT: &str = "#!/bin/sh\nread -r l\necho '{\"id\":1,\"result\":{}}'\n";
+
+// Finite, so a reader that never checks the time still ends: 2000 lines of 50 KB.
+#[test]
+fn a_flood_of_other_lines_does_not_pass_the_deadline() {
+    let script = format!(
+        "{ANSWER_INIT}l=\"[$(head -c 50000 /dev/zero | tr '\\0' 1 | sed 's/1/1,/g')1]\"\nyes \"$l\" | head -n 2000\nsleep 30\n"
+    );
+    refused_in_time(&script, serde_json::json!({}));
+}
+
+#[test]
+fn a_line_over_the_limit_is_refused() {
+    let script = format!("{ANSWER_INIT}head -c 40000000 /dev/zero | tr '\\0' a\nsleep 30\n");
+    let refused = refused_in_time(&script, serde_json::json!({}));
+    assert!(refused.contains("too long"), "{refused}");
+}
+
+#[test]
+fn a_server_that_stops_reading_does_not_block_the_write() {
+    let script = format!("{ANSWER_INIT}sleep 30\n");
+    refused_in_time(&script, serde_json::json!({"big": "x".repeat(4_000_000)}));
+}

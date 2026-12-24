@@ -526,7 +526,7 @@ pub fn project_skills(result: &Value, repo: &Path) -> Vec<LoadedSkill> {
                 name: text("name")?,
                 path,
                 scope: text("scope").unwrap_or_default(),
-                enabled: skill.get("enabled").and_then(Value::as_bool) == Some(true),
+                enabled: skill.get("enabled").and_then(Value::as_bool),
             })
         })
         .collect()

@@ -250,6 +250,7 @@ impl Rig {
         let stub = r#"#!/bin/sh
 top="$(dirname "$0")/.."
 echo "$@" > "$top/seen/args"
+pwd -P > "$top/seen/pwd"
 env > "$top/seen/env"
 ls -A "$CODEX_HOME" > "$top/seen/listing"
 ls -l "$CODEX_HOME/config.toml" > "$top/seen/mode"
@@ -336,7 +337,10 @@ done
 fn only_a_reduced_private_config_is_given_to_codex_and_then_removed() {
     let rig = Rig::new(MARKED);
     let map = rig.map().expect("a map");
-    assert_eq!(rig.seen("args").trim(), "app-server");
+    assert_eq!(
+        rig.seen("args").trim(),
+        "app-server -c features.plugins=false"
+    );
     assert_eq!(rig.seen("listing").trim(), "config.toml");
     assert!(
         rig.seen("mode").starts_with("-rw-------"),
@@ -591,4 +595,238 @@ fn an_error_entry_in_skills_list_is_not_read_as_no_skills() {
         "a config codex could not load is not read as no skills"
     );
     assert!(!format!("{map:?}").contains("marker-load-message"));
+}
+
+// Comments travel with a parsed value, and a comment can hold a token.
+#[test]
+fn a_comment_beside_a_kept_value_is_not_copied() {
+    let config = "model = \"kept-model\" # marker-comment\nproject_root_markers = [\n  \".git\", # marker-in-list\n]\n\n[features]\nkept_switch = true # marker-switch\n";
+    let reduced = reduce_config(config).expect("the file parses");
+    assert!(reduced.text.contains("kept-model") && reduced.text.contains(".git"));
+    assert!(
+        !format!("{reduced:?}").contains("marker-"),
+        "{}",
+        reduced.text
+    );
+}
+
+#[test]
+fn a_value_outside_its_closed_set_is_left_out() {
+    for key in [
+        "approval_policy",
+        "approvals_reviewer",
+        "sandbox_mode",
+        "web_search",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
+        "forced_login_method",
+        "cli_auth_credentials_store",
+        "file_opener",
+        "personality",
+        "service_tier",
+    ] {
+        let reduced = reduce_config(&format!("{key} = \"marker-choice\"\n")).expect("parses");
+        assert!(!reduced.text.contains("marker-"), "{key}");
+        assert!(reduced.left_out.iter().any(|k| k == key), "{key} is named");
+    }
+}
+
+#[test]
+fn the_legacy_profile_key_is_left_out_with_why() {
+    let reduced = reduce_config("profile = \"fixture\"\n").expect("parses");
+    assert!(!reduced.text.contains("profile"));
+    let rig = Rig::new("profile = \"fixture\"\n");
+    let map = rig.map().expect("a map");
+    let note = map
+        .readings
+        .iter()
+        .find(|r| r.key == "profile")
+        .and_then(|r| r.note.clone())
+        .expect("profile is named");
+    assert!(note.contains("refuses"), "{note}");
+}
+
+/// A user layer and a system layer as the stub sends them.
+const USER: &str = r#"{"type":"user","file":"__HOME__/config.toml"}"#;
+const SYSTEM: &str = r#"{"type":"system","file":"/etc/codex/config.toml"}"#;
+
+fn listing(keys: &[&str]) -> KnowledgeFile {
+    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    for (n, key) in keys.iter().enumerate() {
+        text.push_str(&format!(
+            r#"
+[[item]]
+id = "codex.fx-{n}"
+harness = "codex"
+layer = "fast"
+class = "settings-keys"
+versions = ">=0.160.1, <1.0.0"
+summary = "A fixture key."
+reference = {{ kind = "vendor-docs", locator = "https://example.test/docs/{n}" }}
+last_verified = 2026-11-20
+settings_key = {{ key = "{key}", merge = "scalar", sensitive = false, scopes = ["any"] }}
+"#
+        ));
+    }
+    KnowledgeFile::parse(&text).expect("fixture")
+}
+
+#[test]
+fn a_lower_layer_is_not_in_effect_when_the_users_value_was_left_out() {
+    let rig = Rig::new("notify = [\"mine\"]\n");
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"notify":["theirs"]}},"origins":{{"notify.0":{{"name":{SYSTEM}}}}},"layers":[{{"name":{USER},"config":{{}}}},{{"name":{SYSTEM},"config":{{"notify":["theirs"]}}}}]}}}}"#
+        ),
+    );
+    let map = rig.map_with(&listing(&["notify"])).expect("a map");
+    let system = map
+        .readings
+        .iter()
+        .find(|r| r.key == "notify" && r.layer == "system")
+        .expect("the system row");
+    assert_eq!(system.status, ReadingStatus::NotDecided);
+    assert_eq!(system.value, None);
+    assert!(system.note.is_some());
+}
+
+#[test]
+fn a_skill_switch_usher_did_not_pass_on_is_not_stated() {
+    let off = Rig::new("[[skills.config]]\npath = \"/x\"\nenabled = false\n");
+    let map = off.map().expect("a map");
+    assert_eq!(map.loaded_skills[0].enabled, None);
+    let plain = Rig::new("").map().expect("a map");
+    assert_eq!(plain.loaded_skills[0].enabled, Some(true));
+}
+
+#[test]
+fn the_copy_path_does_not_survive_anywhere_in_the_map() {
+    let rig = Rig::new("");
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"project_root_markers":["__HOME__/a"]}},"origins":{{"project_root_markers.0":{{"name":{USER}}}}},"layers":[{{"name":{{"type":"project","dotCodexFolder":"/p/.codex"}},"config":{{}},"disabledReason":"add p to __HOME__/config.toml"}},{{"name":{USER},"config":{{"project_root_markers":["__HOME__/a"]}}}}]}}}}"#
+        ),
+    );
+    let map = rig
+        .map_with(&listing(&["project_root_markers"]))
+        .expect("a map");
+    let shown = format!("{map:?}");
+    assert!(!shown.contains("codex-read-"), "{shown}");
+}
+
+#[test]
+fn a_string_that_only_shares_the_copys_prefix_is_not_rewritten() {
+    let rig = Rig::new("");
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"model":"__HOME__-other"}},"origins":{{"model":{{"name":{USER}}}}},"layers":[{{"name":{USER},"config":{{"model":"__HOME__-other"}}}}]}}}}"#
+        ),
+    );
+    let map = rig.map_with(&listing(&["model"])).expect("a map");
+    let model = map
+        .readings
+        .iter()
+        .find(|r| r.key == "model")
+        .expect("model");
+    let value = model
+        .value
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .expect("a value");
+    assert!(value.ends_with("codex-home-other"), "{value}");
+}
+
+#[test]
+fn a_directory_usher_cannot_prove_it_made_is_left_alone() {
+    let rig = Rig::new("");
+    let other = rig.path("state/codex-read-archive");
+    fs::create_dir_all(&other).expect("dir");
+    fs::write(other.join("kept"), "x").expect("file");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    fs::File::open(&other)
+        .and_then(|dir| dir.set_modified(old))
+        .expect("an old directory");
+    rig.map().expect("a map");
+    assert!(other.join("kept").exists());
+}
+
+#[test]
+fn a_failed_requirements_read_is_said_for_the_whole_map() {
+    let rig = Rig::new("");
+    rig.reply(
+        "3",
+        r#"{"id":3,"error":{"code":-32603,"message":"marker-req"}}"#,
+    );
+    let map = rig.map().expect("a map");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::RequirementsNotRead(_)))
+    );
+    assert!(!format!("{map:?}").contains("marker-req"));
+}
+
+#[test]
+fn a_requirement_that_forces_plugins_is_said() {
+    let rig = Rig::new("");
+    rig.reply(
+        "3",
+        r#"{"id":3,"result":{"requirements":{"featureRequirements":{"plugins":true}}}}"#,
+    );
+    let map = rig.map().expect("a map");
+    assert!(
+        map.not_observed
+            .contains(&NotObserved::PluginsForcedByRequirement)
+    );
+}
+
+#[test]
+fn hook_trust_tables_give_no_rows() {
+    let rig = Rig::new("[hooks.state.\"/p/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:x\"\n");
+    let map = rig.map().expect("a map");
+    assert!(
+        !map.readings
+            .iter()
+            .any(|r| r.key.starts_with("hooks.state"))
+    );
+}
+
+#[test]
+fn the_server_starts_in_usher_s_own_directory() {
+    let rig = Rig::new("");
+    rig.map().expect("a map");
+    let state = fs::canonicalize(rig.path("state")).expect("state");
+    assert!(
+        PathBuf::from(rig.seen("pwd").trim()).starts_with(state),
+        "{}",
+        rig.seen("pwd")
+    );
+}
+
+// usher forces plugins off with a session flag; it is not the person's setting.
+#[test]
+fn the_flag_usher_passed_is_not_shown_as_a_setting() {
+    let rig = Rig::new("[features]\nplugins = true\n");
+    let flags = r#"{"type":"sessionFlags"}"#;
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"features":{{"plugins":false}}}},"origins":{{"features.plugins":{{"name":{flags}}}}},"layers":[{{"name":{flags},"config":{{"features":{{"plugins":false}}}}}},{{"name":{USER},"config":{{"features":{{"plugins":true}}}}}}]}}}}"#
+        ),
+    );
+    let map = rig
+        .map_with(&listing(&["features.plugins"]))
+        .expect("a map");
+    let rows: Vec<_> = map
+        .readings
+        .iter()
+        .filter(|r| r.key == "features.plugins")
+        .collect();
+    assert_eq!(rows.len(), 1, "the person's row only");
+    assert_eq!(rows[0].layer, "user");
+    assert_eq!(rows[0].status, ReadingStatus::NotDecided);
 }

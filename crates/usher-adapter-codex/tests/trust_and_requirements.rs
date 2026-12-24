@@ -25,6 +25,7 @@ fn knowledge() -> KnowledgeFile {
         "features.sleep_tool",
         "model_providers.fixture.name",
         "project_doc_fallback_filenames",
+        "mcp_servers.fixture.enabled",
     ];
     let mut text = String::from("schema_version = 6\nsequence = 30\n");
     for (n, key) in keys.iter().enumerate() {
@@ -267,7 +268,7 @@ fn a_repository_cannot_vouch_for_itself() {
             {"name": user(), "config": {}},
         ],
     });
-    assert_eq!(state(&reply), Some(TrustState::NotRecorded));
+    assert_eq!(state(&reply), Some(TrustState::NotChecked));
 }
 
 #[test]
@@ -356,4 +357,62 @@ fn a_record_in_a_managed_layer_counts_and_names_its_source() {
     let trust = trust_of(&two_layers((managed, record), (user(), json!({}))));
     assert_eq!(trust.state, TrustState::Trusted);
     assert_eq!(trust.source_path, Path::new("com.example.codex:config"));
+}
+
+#[test]
+fn a_layer_type_usher_does_not_know_cannot_vouch() {
+    let record = json!({"projects": {ROOT: {"trust_level": "trusted"}}});
+    let unknown = json!({"type": "fixtureFutureLayer"});
+    let reply = two_layers((unknown, record), (user(), json!({})));
+    assert_eq!(state(&reply), Some(TrustState::NotRecorded));
+}
+
+#[test]
+fn a_child_directory_layer_does_not_contradict_the_root_record() {
+    let record = json!({"projects": {ROOT: {"trust_level": "trusted"}}});
+    let child = json!({"type": "project", "dotCodexFolder": "/work/fixture-repo/sub/.codex"});
+    let reply = json!({"config": {}, "origins": {}, "layers": [
+        {"name": child, "config": {}, "disabledReason": "untrusted"},
+        {"name": project(), "config": {}},
+        {"name": user(), "config": record},
+    ]});
+    assert_eq!(state(&reply), Some(TrustState::Trusted));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_root_is_not_read_as_trusted_over_its_real_path() {
+    let scratch = usher_testkit::ScratchHome::new().expect("scratch");
+    let real = std::fs::canonicalize(scratch.root())
+        .expect("root")
+        .join("real");
+    let link = real.with_file_name("link");
+    std::fs::create_dir_all(&real).expect("dir");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    let reply = one_layer(json!({"projects": {
+        link.to_str().expect("utf-8"): {"trust_level": "trusted"},
+        real.to_str().expect("utf-8"): {"trust_level": "untrusted"},
+    }}));
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let trust = read_trust(&embedded, VERSION, &reply, &link).expect("a reading");
+    assert_ne!(trust.state, TrustState::Trusted);
+}
+
+#[test]
+fn a_server_switch_is_not_decided_even_without_requirements() {
+    let reply = one_layer(json!({"mcp_servers": {"fixture": {"enabled": true}}}));
+    let map = mapped(&reply, Some(&json!({"requirements": null})));
+    assert_eq!(
+        status(&map, "mcp_servers.fixture.enabled", "user"),
+        ReadingStatus::NotDecided
+    );
+}
+
+#[test]
+fn a_requirements_reply_without_the_field_is_a_failed_read() {
+    let map = mapped(&limited(), Some(&json!({})));
+    assert_eq!(
+        status(&map, "approval_policy", "user"),
+        ReadingStatus::NotDecided
+    );
 }

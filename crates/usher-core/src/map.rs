@@ -115,6 +115,10 @@ pub struct SkippedLayer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotObserved {
+    /// The harness's requirements were not read, so limits on values are not known.
+    RequirementsNotRead(String),
+    /// A requirement forces plugins on, so the harness may have dialled out at start.
+    PluginsForcedByRequirement,
     /// Managed config and requirements delivered by a vendor's cloud need a sign-in.
     CloudManagedConfig,
     /// The harness did not say which skills it loads; the reason names the request.
@@ -198,8 +202,8 @@ pub struct LoadedSkill {
     pub path: PathBuf,
     /// The harness's word for where it comes from.
     pub scope: String,
-    /// Whether the harness has it enabled.
-    pub enabled: bool,
+    /// Whether the harness has it enabled, when usher gave it the user's switches.
+    pub enabled: Option<bool>,
 }
 
 /// The port an adapter implements to map its settings.
