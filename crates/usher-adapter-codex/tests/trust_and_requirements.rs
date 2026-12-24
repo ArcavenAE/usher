@@ -320,3 +320,40 @@ fn only_the_repository_skills_are_reported_and_without_their_text() {
     assert_eq!(names, ["a", "b"]);
     assert!(!format!("{found:?}").contains("fixture-skill-text"));
 }
+
+fn trust_of(reply: &Value) -> usher_core::TrustReading {
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    read_trust(&embedded, VERSION, reply, Path::new(ROOT)).expect("a reading")
+}
+
+/// A reply of these two layers, highest first.
+fn two_layers(high: (Value, Value), low: (Value, Value)) -> Value {
+    json!({"config": {}, "origins": {}, "layers": [
+        {"name": high.0, "config": high.1},
+        {"name": low.0, "config": low.1},
+    ]})
+}
+
+#[test]
+fn the_higher_of_two_non_project_records_decides() {
+    let record = |level: &str| json!({"projects": {ROOT: {"trust_level": level}}});
+    let system = json!({"type": "system", "file": "/etc/codex/config.toml"});
+    let trust = trust_of(&two_layers(
+        (user(), record("untrusted")),
+        (system, record("trusted")),
+    ));
+    assert_eq!(trust.state, TrustState::NotTrusted);
+    assert_eq!(
+        trust.source_path,
+        Path::new("/home/fixture/.codex/config.toml")
+    );
+}
+
+#[test]
+fn a_record_in_a_managed_layer_counts_and_names_its_source() {
+    let record = json!({"projects": {ROOT: {"trust_level": "trusted"}}});
+    let managed = json!({"type": "mdm", "domain": "com.example.codex", "key": "config"});
+    let trust = trust_of(&two_layers((managed, record), (user(), json!({}))));
+    assert_eq!(trust.state, TrustState::Trusted);
+    assert_eq!(trust.source_path, Path::new("com.example.codex:config"));
+}

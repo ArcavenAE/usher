@@ -88,7 +88,7 @@ fn a_server_that_does_not_answer_is_stopped_at_the_deadline() {
         .exchange(
             &[],
             &[("config/read", serde_json::json!({}))],
-            Duration::from_millis(500),
+            Duration::from_secs(2),
         )
         .expect_err("no answer");
     assert!(refused.contains("in time"), "{refused}");

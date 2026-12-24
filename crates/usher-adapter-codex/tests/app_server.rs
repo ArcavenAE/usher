@@ -110,7 +110,7 @@ token = "marker-account"
 "#;
 
 /// Every place above that must be named as left out, itself or by a table holding it.
-const LEFT_OUT: [&str; 36] = [
+const LEFT_OUT: [&str; 37] = [
     "notify",
     "openai_base_url",
     "chatgpt_base_url",
@@ -132,6 +132,7 @@ const LEFT_OUT: [&str; 36] = [
     "mcp_servers.remote.oauth.callback_url",
     "mcp_servers.remote.oauth.authorization_server_issuer",
     "plugins.fixture.mcp_servers.one.ema_auth.url",
+    "plugins.fixture.mcp_servers.one.ema_auth.authorization_server_issuer",
     "marketplaces.fixture.source",
     "responses_api_metadata.anything",
     "desktop.anything",
@@ -543,7 +544,7 @@ fn skills_that_could_not_be_read_are_said_to_be_unread() {
     let rig = Rig::new("");
     rig.reply(
         "4",
-        r#"{"id":4,"error":{"code":-32601,"message":"fixture"}}"#,
+        r#"{"id":4,"error":{"code":-32601,"message":"marker-skills-message"}}"#,
     );
     let map = rig.map().expect("a map");
     assert!(
@@ -552,6 +553,7 @@ fn skills_that_could_not_be_read_are_said_to_be_unread() {
             .any(|n| matches!(n, NotObserved::SkillsNotRead(_))),
         "an empty list is not read as no skills"
     );
+    assert!(!format!("{map:?}").contains("marker-skills-message"));
 }
 
 #[test]
