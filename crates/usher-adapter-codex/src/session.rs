@@ -11,7 +11,7 @@ use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
@@ -49,6 +49,8 @@ const STAND_IN_URL: &str = "https://withheld.invalid/";
 /// A config file rebuilt from the allowlisted keys.
 #[derive(Debug)]
 pub struct ReducedConfig {
+    /// The root markers codex will use: the file's, or codex's default.
+    markers: Vec<String>,
     /// The file to give codex.
     pub text: String,
     /// The keys whose values codex was not given.
@@ -82,6 +84,51 @@ enum Keep {
     /// Left out and named as a whole, not by its keys.
     LeaveTable,
     Descend,
+}
+
+/// The root markers of a `project_root_markers` value, when every one names a path usher
+/// can make inside its private directory. Otherwise the list is left out and codex uses
+/// its default.
+fn root_markers(item: &Item) -> Option<Vec<String>> {
+    item.as_array()?
+        .iter()
+        .map(|entry| {
+            let marker = entry.as_str()?;
+            let mut parts = Path::new(marker).components();
+            let first = parts.next()?;
+            let ours = ["codex-home", "home", "tmp", ".codex"];
+            let taken = ours.iter().any(|name| first.as_os_str() == *name);
+            let inside = matches!(first, Component::Normal(_))
+                && parts.all(|part| matches!(part, Component::Normal(_)));
+            (inside && !taken).then(|| marker.to_string())
+        })
+        .collect()
+}
+
+/// Whether codex, mapping `directory`, would read the real codex home as a project layer.
+/// It reads `.codex` in each directory from the given one up to the first that holds a
+/// root marker, or in the given one alone when none does.
+fn reaches_home(directory: &Path, markers: &[String], codex_home: &Path) -> bool {
+    let resolved_home = fs::canonicalize(codex_home).ok();
+    let is_home = |folder: PathBuf| {
+        folder.is_dir() && (folder == codex_home || fs::canonicalize(&folder).ok() == resolved_home)
+    };
+    let marked = |folder: &Path| {
+        markers.iter().any(|marker| {
+            let path = folder.join(marker);
+            fs::metadata(&path).is_ok_and(|found| {
+                marker != ".git" || !found.is_dir() || path.join("HEAD").exists()
+            })
+        })
+    };
+    let walk = |from: &Path| {
+        let found = from.ancestors().position(marked).unwrap_or(0);
+        from.ancestors()
+            .take(found + 1)
+            .any(|folder| is_home(folder.join(".codex")))
+    };
+    // codex walks the path as written; the resolved one is checked as well.
+    walk(directory) || fs::canonicalize(directory).is_ok_and(|resolved| walk(&resolved))
 }
 
 /// The allowlist. A key not named here is left out, so a key codex adds later is too.
@@ -126,7 +173,8 @@ fn keep(path: &[String], item: &Item) -> Keep {
             | "suppress_unstable_features_warning"
             | "check_for_update_on_startup",
         ] => kept(flag),
-        ["project_doc_fallback_filenames" | "project_root_markers"] => kept(names),
+        ["project_doc_fallback_filenames"] => kept(names),
+        ["project_root_markers"] => kept(root_markers(item).is_some()),
         ["projects" | "features" | "agents" | "mcp_servers" | "model_providers"] => Keep::Descend,
         ["projects", _] => Keep::Descend,
         ["features" | "agents", ..] if table => Keep::Descend,
@@ -212,7 +260,12 @@ pub fn reduce_config(text: &str) -> Result<ReducedConfig, UsherError> {
     let table = rebuild(source.as_table(), &mut Vec::new(), &mut left_out);
     let mut copy = DocumentMut::new();
     *copy.as_table_mut() = table;
+    let markers = source
+        .get("project_root_markers")
+        .and_then(root_markers)
+        .unwrap_or_else(|| vec![".git".to_string()]);
     Ok(ReducedConfig {
+        markers,
         text: copy.to_string(),
         left_out,
     })
@@ -265,7 +318,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn create(state_dir: &Path, config: &str) -> io::Result<Workspace> {
+    fn create(state_dir: &Path, config: &str, markers: &[String]) -> io::Result<Workspace> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(state_dir)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -288,13 +341,24 @@ impl Workspace {
             .mode(0o600)
             .open(workspace.root.join("codex-home/config.toml"))?
             .write_all(config.as_bytes())?;
+        // codex walks up from its working directory, `home`, to the first directory with a
+        // root marker. These end the walk here, inside usher's own directory.
+        private.recursive(true);
+        private.create(workspace.root.join(".git"))?;
+        fs::write(workspace.root.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        for marker in markers {
+            let path = workspace.root.join(marker);
+            if !path.exists() {
+                private.create(path)?;
+            }
+        }
         Ok(workspace)
     }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        // Only the directory this value made. A failure leaves it for the next run.
+        // Only the directory this value made. A failure leaves it in the state directory.
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -311,13 +375,17 @@ pub fn map_codex(
     read: &CodexRead<'_>,
 ) -> Result<SettingsMap, UsherError> {
     let reduced = reduce_config(&source_text(read.codex_home)?)?;
-    let workspace = Workspace::create(read.state_dir, &reduced.text).map_err(|why| {
-        failed(
-            "the private copy can be made",
-            &why.kind().to_string(),
-            "check usher's state directory",
-        )
-    })?;
+    if reaches_home(read.directory, &reduced.markers, read.codex_home) {
+        return Ok(not_run(read.harness_version));
+    }
+    let workspace =
+        Workspace::create(read.state_dir, &reduced.text, &reduced.markers).map_err(|why| {
+            failed(
+                "the private copy can be made",
+                &why.kind().to_string(),
+                "check usher's state directory",
+            )
+        })?;
     let copy = workspace.root.join("codex-home");
     let dir = |path: &Path| path.display().to_string();
     let env = [
@@ -417,6 +485,24 @@ pub fn map_codex(
     drop_session_flags(&mut map);
     restore_paths(&mut map, &copy, read.codex_home);
     Ok(map)
+}
+
+/// The map of a directory codex is not started for.
+fn not_run(harness_version: &str) -> SettingsMap {
+    SettingsMap {
+        harness: HARNESS.to_string(),
+        harness_version: Version::parse(harness_version)
+            .ok()
+            .map(|_| harness_version.to_string()),
+        readings: Vec::new(),
+        skipped_layers: Vec::new(),
+        not_observed: vec![NotObserved::CodexNotRun(
+            "from this directory codex would read the real codex home as a project layer"
+                .to_string(),
+        )],
+        trust: None,
+        loaded_skills: Vec::new(),
+    }
 }
 
 /// Whether any directory of a `skills/list` result carries an error entry. codex's own
