@@ -384,6 +384,8 @@ fn a_project_folder_without_a_config_file_is_not_a_failed_read() {
     );
 }
 
+// This reply is made up: codex has not been seen to name a lower layer as the origin
+// over an enabled higher one.
 #[test]
 fn the_origin_decides_when_a_higher_layer_also_holds_the_key() {
     let fx = Fixture::new("model = \"project-model\"\n");
@@ -426,6 +428,33 @@ fn a_shorter_higher_list_replaces_the_lower_one_despite_a_leftover_origin() {
             ),
         ],
         "the project list is in effect and the user list is shadowed"
+    );
+}
+
+// codex 0.160.1 sends an effective empty list here while both element origins still
+// name the user layer.
+#[test]
+fn an_empty_higher_list_replaces_the_lower_one_although_every_origin_names_the_lower() {
+    let fx = Fixture::new("project_doc_fallback_filenames = []\n");
+    let map = read(&fx.reply(
+        json!({"project_doc_fallback_filenames": []}),
+        json!({"project_doc_fallback_filenames": ["A.md", "B.md"]}),
+        &[
+            ("project_doc_fallback_filenames.0", fx.user()),
+            ("project_doc_fallback_filenames.1", fx.user()),
+        ],
+    ));
+    assert_eq!(
+        rows(&map, "project_doc_fallback_filenames"),
+        vec![
+            row("project", ReadingStatus::InEffect, Some(json!([]))),
+            row(
+                "user",
+                ReadingStatus::Shadowed,
+                Some(json!(["A.md", "B.md"]))
+            ),
+        ],
+        "the empty project list is in effect and the user list is shadowed"
     );
 }
 
@@ -482,8 +511,8 @@ fn a_server_name_with_a_dot_is_quoted_in_the_key() {
     );
 }
 
-// AD-8: trust records are not read. Neither the recorded path nor the trust value is
-// kept, in a key or anywhere else.
+// Trust records are not shown in the map. Neither the recorded path nor the trust value
+// appears, in a key or anywhere else.
 #[test]
 fn a_trust_record_leaves_no_path_and_no_value_in_the_map() {
     let fx = Fixture::new("");
