@@ -994,6 +994,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "usher-adapter-codex"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "toml_edit",
+ "usher-core",
+ "usher-knowledge",
+ "usher-testkit",
+]
+
+[[package]]
 name = "usher-cli"
 version = "0.0.0"
 dependencies = [
