@@ -1131,3 +1131,105 @@ fn a_marker_that_points_elsewhere_is_left_out() {
         "nothing is made outside usher's directory"
     );
 }
+
+/// Maps the rig's repository through a link to it, with a system layer that trusts the
+/// real path and `user` written as the user's config, `__ROOT__` standing for that path.
+fn linked_trust(user: &str) -> Option<TrustState> {
+    let rig = Rig::new("");
+    let real = fs::canonicalize(rig.path("repo"))
+        .expect("repo")
+        .display()
+        .to_string();
+    std::os::unix::fs::symlink(rig.path("repo"), rig.path("linked-repo")).expect("link");
+    fs::write(
+        rig.path("real/config.toml"),
+        user.replace("__ROOT__", &real),
+    )
+    .expect("config");
+    let system = format!(r#"{{"projects":{{"{real}":{{"trust_level":"trusted"}}}}}}"#);
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{}},"origins":{{}},"layers":[{{"name":{USER},"config":{{}}}},{{"name":{SYSTEM},"config":{system}}}]}}}}"#
+        ),
+    );
+    let path = format!("{}:/usr/bin:/bin", rig.path("bin").display());
+    let runner = ProcessRunner::with_parent_environment(vec![("PATH".to_string(), path)]);
+    map_codex(
+        &KnowledgeFile::embedded().expect("embedded"),
+        &runner,
+        &CodexRead {
+            harness_version: "0.160.1",
+            codex_home: &rig.path("real"),
+            directory: &rig.path("linked-repo"),
+            repo: Some(rig.path("linked-repo")),
+            state_dir: &rig.path("state"),
+        },
+    )
+    .expect("a map")
+    .trust
+    .map(|trust| trust.state)
+}
+
+// codex is not given the user's record, so what it reports for the root can be another
+// layer's, whichever spelling of the root the record is under.
+#[test]
+fn a_record_left_out_under_the_resolved_path_is_not_checked() {
+    for user in [
+        "[projects.\"__ROOT__\"]\ntrust_level = \"Trusted\"\n",
+        "[projects]\n\"__ROOT__\" = \"marker-malformed\"\n",
+        "projects = \"marker-malformed\"\n",
+    ] {
+        assert_eq!(linked_trust(user), Some(TrustState::NotChecked), "{user}");
+    }
+}
+
+#[test]
+fn only_the_copys_own_paths_are_put_back() {
+    let rig = Rig::new("");
+    let kept = [
+        "__HOME__ backup/file",
+        "__HOME__._backup",
+        "__HOME__, then",
+        "/prefix__HOME__/config.toml",
+    ];
+    let values = serde_json::to_string(&kept).expect("json");
+    let origins: Vec<String> = (0..kept.len())
+        .map(|n| format!(r#""project_root_markers.{n}":{{"name":{USER}}}"#))
+        .collect();
+    let reason = "see __HOME__/config.toml and then add it to __HOME__/config.toml.";
+    rig.reply(
+        "2",
+        &format!(
+            r#"{{"id":2,"result":{{"config":{{"project_root_markers":{values}}},"origins":{{{}}},"layers":[{{"name":{{"type":"project","dotCodexFolder":"/p/.codex"}},"config":{{}},"disabledReason":"{reason}"}},{{"name":{USER},"config":{{"project_root_markers":{values}}}}}]}}}}"#,
+            origins.join(",")
+        ),
+    );
+    let map = rig
+        .map_with(&listing(&["project_root_markers"]))
+        .expect("a map");
+    let value = map
+        .readings
+        .iter()
+        .find(|r| r.key == "project_root_markers" && r.layer == "user")
+        .and_then(|r| r.value.clone())
+        .expect("a value");
+    let shown: Vec<&str> = value
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(shown.len(), kept.len());
+    for (shown, written) in shown.iter().zip(kept) {
+        let tail = written.split("__HOME__").nth(1).expect("a tail");
+        assert!(
+            shown.contains("codex-read-") && shown.ends_with(tail),
+            "{shown}"
+        );
+    }
+    let real = rig.path("real/config.toml").display().to_string();
+    let reason = &map.skipped_layers[0].reason;
+    assert_eq!(reason.matches(&real).count(), 2, "{reason}");
+    assert!(!reason.contains("codex-read-"), "{reason}");
+}

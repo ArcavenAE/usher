@@ -192,3 +192,27 @@ fn a_home_that_is_missing_is_refused() {
         .expect_err("no home");
     assert!(refused.contains("HOME"), "{refused}");
 }
+
+fn refused_home(homes: &[&str]) -> String {
+    let scratch = ScratchHome::new().expect("scratch");
+    let env: Vec<(&str, &str)> = homes.iter().map(|home| ("HOME", *home)).collect();
+    runner(&scratch, "#!/bin/sh\nsleep 30\n")
+        .exchange(
+            &env,
+            &[("config/read", serde_json::json!({}))],
+            Duration::from_secs(2),
+        )
+        .expect_err("refused")
+}
+
+#[test]
+fn a_home_given_twice_is_refused() {
+    let refused = refused_home(&["/", "/"]);
+    assert!(refused.contains("more than once"), "{refused}");
+}
+
+#[test]
+fn a_relative_home_is_refused() {
+    let refused = refused_home(&["."]);
+    assert!(refused.contains("absolute"), "{refused}");
+}
