@@ -14,9 +14,23 @@
     reason = "usher-runner is the one production spawner"
 )]
 
-use std::process::{Command, Stdio};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
 
-use usher_core::{RunOutput, Runner, allowed_invocations};
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
+use serde_json::{Value, json};
+
+use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
 /// The names copied from the inherited environment into a child. Nothing else is.
 ///
@@ -52,6 +66,9 @@ pub const ENV_ALLOWLIST: &[&str] = &[
     "MISE_CACHE_DIR",
     "MISE_STATE_DIR",
 ];
+
+/// The one app server usher starts, only through [`AppServer`] and against a reduced copy.
+pub const APP_SERVER_ARGV: [&str; 4] = ["codex", "app-server", "-c", "features.plugins=false"];
 
 /// Programs whose allowed invocation is the table entry and nothing more.
 const EXACT_PROGRAMS: &[&str] = &["brew"];
@@ -146,5 +163,216 @@ impl Runner for ProcessRunner {
             status,
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
+    }
+}
+
+impl AppServer for ProcessRunner {
+    fn exchange(
+        &self,
+        env: &[(&str, &str)],
+        requests: &[(&str, Value)],
+        deadline: Duration,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        let mut command = Command::new(APP_SERVER_ARGV[0]);
+        command.args(&APP_SERVER_ARGV[1..]);
+        command.env_clear();
+        // Of the inherited environment the server gets `PATH` and nothing else.
+        if let Some((_, path)) = self.parent.iter().find(|(n, _)| n == "PATH") {
+            command.env("PATH", path);
+        }
+        command.envs(env.iter().copied());
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::null());
+        // The server reads config from its working directory, so it never gets the
+        // caller's: the HOME it is given, or the root directory when it is given none.
+        let mut homes = env.iter().filter(|(n, _)| *n == "HOME");
+        match (homes.next(), homes.next()) {
+            (_, Some(_)) => {
+                return Err("the app server's HOME is given more than once".to_string());
+            }
+            (Some((_, home)), None) if !Path::new(home).is_absolute() => {
+                return Err("the app server's HOME is not an absolute path".to_string());
+            }
+            (Some((_, home)), None) if !Path::new(home).is_dir() => {
+                return Err("the app server's HOME directory is missing".to_string());
+            }
+            (Some((_, home)), None) => command.current_dir(home),
+            (None, _) => command.current_dir("/"),
+        };
+        // Its own group, stopped as a group. A helper that makes a group of its own,
+        // as codex's git helper does, is not reached by this.
+        command.process_group(0);
+        let child = command
+            .spawn()
+            .map_err(|e| format!("the app server could not start: {}", e.kind()))?;
+        let mut group = Group(child);
+        converse(&mut group.0, requests, Instant::now() + deadline)
+    }
+}
+
+/// A child that leads its own process group. Dropping it, on a panic too, kills the group
+/// and reaps the child.
+struct Group(Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Ok(group) = i32::try_from(self.0.id()) {
+            // Fails only when the whole group has already exited.
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// The longest answer line taken, and how many lines wait to be looked at. Together they
+/// bound what a server can make usher hold.
+const LINE_LIMIT: u64 = 16 * 1024 * 1024;
+const QUEUE: usize = 4;
+
+/// The server's lines, read on a thread of their own. `None` is a line over the limit.
+fn read_lines(output: impl Read + Send + 'static) -> mpsc::Receiver<Option<String>> {
+    let (send, lines) = mpsc::sync_channel(QUEUE);
+    thread::spawn(move || {
+        let mut output = BufReader::new(output);
+        loop {
+            let mut line = Vec::new();
+            match (&mut output)
+                .take(LINE_LIMIT + 1)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() as u64 > LINE_LIMIT => {
+                    let _ = send.send(None);
+                    break;
+                }
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&line).into_owned();
+                    if send.send(Some(line)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    lines
+}
+
+/// The handshake and then each request in turn, one JSON object per line. An error reply
+/// gives its code only; the server's message can quote the files it read.
+fn converse(
+    child: &mut Child,
+    requests: &[(&str, Value)],
+    end: Instant,
+) -> Result<Vec<Result<Value, String>>, String> {
+    let mut input = child.stdin.take().ok_or("the app server has no input")?;
+    let output = child.stdout.take().ok_or("the app server has no output")?;
+    let lines = read_lines(output);
+    // Writes go through a thread too, so a server that stops reading cannot hold usher
+    // past the deadline. The thread ends when the server does.
+    let (write, writes) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        for message in writes {
+            if writeln!(input, "{message}").is_err() {
+                break;
+            }
+        }
+    });
+    let ask = |id: usize, method: &str, params: &Value| {
+        let mut message = json!({"id": id, "method": method});
+        if !params.is_null() {
+            message["params"] = params.clone();
+        }
+        let closed = |_| "the app server closed its input".to_string();
+        write.send(message.to_string()).map_err(closed)?;
+        let late = || format!("the app server did not answer {method} in time");
+        loop {
+            // Checked on every pass: a server that keeps sending other lines never
+            // makes the wait itself time out.
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(late());
+            }
+            let line = match lines.recv_timeout(left) {
+                Ok(Some(line)) => line,
+                Ok(None) => return Err(format!("the app server's answer to {method} is too long")),
+                Err(RecvTimeoutError::Timeout) => return Err(late()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(format!("the app server closed before it answered {method}"));
+                }
+            };
+            let Ok(reply) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if reply.get("id").and_then(Value::as_u64) != Some(id as u64) {
+                continue;
+            }
+            if id == 1 {
+                // The notification that ends the handshake. A closed pipe shows on the next ask.
+                let _ = write.send(json!({"method": "initialized"}).to_string());
+            }
+            if let Some(result) = reply.get("result") {
+                return Ok::<_, String>(Ok(result.clone()));
+            }
+            let code = reply["error"]["code"].as_i64().unwrap_or_default();
+            return Ok(Err(format!("error code {code}")));
+        }
+    };
+    let client = json!({"clientInfo": {"name": "usher", "version": env!("CARGO_PKG_VERSION")}});
+    ask(1, "initialize", &client)?.map_err(|e| format!("initialize failed with {e}"))?;
+    let mut answers = Vec::new();
+    for (index, (method, params)) in requests.iter().enumerate() {
+        answers.push(ask(index + 2, method, params)?);
+    }
+    Ok(answers)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_panic_still_kills_the_child() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30").process_group(0);
+        let child = command.spawn().expect("sleep");
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
+        let panicked = std::panic::catch_unwind(move || {
+            let _group = Group(child);
+            panic!("in the exchange");
+        });
+        assert!(panicked.is_err());
+        assert!(
+            nix::sys::signal::kill(pid, None).is_err(),
+            "the child is gone"
+        );
+    }
+
+    /// Hands out one line per read, and counts the reads.
+    struct Lines(Arc<AtomicUsize>);
+
+    impl Read for Lines {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.fetch_add(1, Ordering::SeqCst) >= 100 {
+                return Ok(0);
+            }
+            into[..2].copy_from_slice(b"x\n");
+            Ok(2)
+        }
+    }
+
+    #[test]
+    fn no_more_than_the_queue_waits() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let lines = read_lines(Lines(Arc::clone(&reads)));
+        thread::sleep(Duration::from_millis(200));
+        // The queue is full and the reader holds one more line.
+        assert!(reads.load(Ordering::SeqCst) <= QUEUE + 1);
+        assert_eq!(lines.iter().count(), 100);
     }
 }

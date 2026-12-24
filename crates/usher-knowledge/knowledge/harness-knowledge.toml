@@ -6,7 +6,7 @@
 # usher's own statement: no adapter exists yet, so nothing is offered.
 
 schema_version = 6
-sequence = 6
+sequence = 7
 
 [[item]]
 id = "claude-code.config-dir-variable"
@@ -484,3 +484,25 @@ versions = "=1.59.1"
 summary = "goose info -v echoes an unknown config key in its configuration dump with no warning and exit 0: skip silently. Verified by probe on 1.59.1."
 reference = { kind = "probe", locator = "crates/usher-probes/src/probes/goose_unknown_key.rs" }
 last_verified = 2026-12-10
+
+[[item]]
+id = "claude-code.trust-key"
+harness = "claude-code"
+layer = "fast"
+class = "keys"
+versions = ">=2.1.317, <3.0.0"
+summary = "Whether a directory's trust dialog was accepted, recorded per project path in the global state file. Only this key of a project's record is used."
+reference = { kind = "vendor-docs", locator = "https://code.claude.com/docs/en/claude-directory" }
+last_verified = 2026-12-23
+keys = ["hasTrustDialogAccepted"]
+
+[[item]]
+id = "codex.trust-key"
+harness = "codex"
+layer = "fast"
+class = "keys"
+versions = ">=0.160.1, <1.0.0"
+summary = "The trust level codex records per project path under projects in its config. Only this key of a project's record is used."
+reference = { kind = "vendor-docs", locator = "https://learn.chatgpt.com/docs/config-file/config-advanced" }
+last_verified = 2026-12-23
+keys = ["trust_level"]

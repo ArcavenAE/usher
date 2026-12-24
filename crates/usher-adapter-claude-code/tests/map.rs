@@ -1928,3 +1928,99 @@ fn two_broken_layers_are_each_named_in_stack_order_with_the_also_set_note_first(
         Some("own merge rule; local file could not be read; project file could not be read")
     );
 }
+
+/// The trust state of the rig's repository when the global state file holds `record`.
+fn trust_of(record: Option<&str>) -> (Option<usher_core::TrustState>, String) {
+    let rig = Rig::new();
+    if let Some(record) = record {
+        let root = rig.repo.display().to_string();
+        rig.write(
+            &rig.home().join(".claude.json"),
+            &record.replace("__ROOT__", &root),
+        );
+    }
+    let state_file = rig.home().join(".claude.json");
+    let before = usher_testkit::digest_tree(&state_file).expect("digest");
+    let map = rig.seed_map(&[]);
+    let after = usher_testkit::digest_tree(&state_file).expect("digest");
+    assert!(before == after, "the state file is never written");
+    let shown = format!("{map:?}");
+    if let Some(trust) = &map.trust
+        && trust.state == usher_core::TrustState::NotChecked
+    {
+        assert!(trust.note.is_some(), "not checked says why");
+    }
+    (map.trust.map(|trust| trust.state), shown)
+}
+
+#[test]
+fn claude_trust_reads_the_trust_key_and_nothing_else() {
+    use usher_core::TrustState;
+    let (state, shown) = trust_of(Some(
+        r#"{"oauthAccount":{"token":"fixture-account-marker"},"projects":{"__ROOT__":{"hasTrustDialogAccepted":true,"history":["fixture-history-marker"]}}}"#,
+    ));
+    assert_eq!(state, Some(TrustState::Trusted));
+    assert!(!shown.contains("fixture-account-marker"));
+    assert!(!shown.contains("fixture-history-marker"));
+    let (state, _) = trust_of(Some(
+        r#"{"projects":{"__ROOT__":{"hasTrustDialogAccepted":false}}}"#,
+    ));
+    assert_eq!(state, Some(TrustState::NotTrusted));
+}
+
+#[test]
+fn a_root_with_no_trust_record_is_not_called_trusted() {
+    use usher_core::TrustState;
+    for record in [r#"{"projects":{}}"#, r#"{"projects":{"__ROOT__":{}}}"#] {
+        assert_eq!(trust_of(Some(record)).0, Some(TrustState::NotRecorded));
+    }
+}
+
+#[test]
+fn a_state_file_that_cannot_be_read_leaves_trust_not_checked() {
+    use usher_core::TrustState;
+    let (state, shown) = trust_of(Some("{\"fixture-broken-marker\": oops"));
+    assert_eq!(state, Some(TrustState::NotChecked));
+    assert!(!shown.contains("fixture-broken-marker"));
+    assert_eq!(trust_of(None).0, Some(TrustState::NotChecked));
+}
+
+// A FIFO with no writer must not hang the read.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_types, reason = "the test makes a FIFO")]
+fn a_state_file_that_is_a_fifo_is_not_checked() {
+    let rig = Rig::new();
+    let state = rig.home().join(".claude.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&state)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (done, mapped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(rig.seed_map(&[]).trust));
+    let trust = mapped
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the map ends");
+    assert_eq!(
+        trust.map(|t| t.state),
+        Some(usher_core::TrustState::NotChecked)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_state_file_is_still_read() {
+    let rig = Rig::new();
+    let root = rig.repo.display().to_string();
+    let real = rig.home().join("dotfiles/claude.json");
+    rig.write(
+        &real,
+        &serde_json::json!({"projects": {root: {"hasTrustDialogAccepted": true}}}).to_string(),
+    );
+    std::os::unix::fs::symlink(&real, rig.home().join(".claude.json")).expect("link");
+    assert_eq!(
+        rig.seed_map(&[]).trust.map(|t| t.state),
+        Some(usher_core::TrustState::Trusted)
+    );
+}

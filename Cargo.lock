@@ -987,6 +987,7 @@ dependencies = [
 name = "usher-adapter-claude-code"
 version = "0.0.0"
 dependencies = [
+ "nix",
  "serde_json",
  "usher-core",
  "usher-knowledge",
@@ -1002,6 +1003,7 @@ dependencies = [
  "toml_edit",
  "usher-core",
  "usher-knowledge",
+ "usher-runner",
  "usher-testkit",
 ]
 
@@ -1073,6 +1075,8 @@ dependencies = [
 name = "usher-runner"
 version = "0.0.0"
 dependencies = [
+ "nix",
+ "serde_json",
  "usher-core",
  "usher-testkit",
 ]

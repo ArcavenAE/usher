@@ -60,19 +60,27 @@ const HOLDS_TABLE: &str = "the list holds a table; value not kept";
 const NO_ORIGIN: &str = "codex names no layer for this value; a managed requirement may set it";
 const OTHER_ORIGIN: &str = "codex names a layer that does not hold this value; not decided";
 const BELOW_AGGREGATE: &str = "codex names a layer below a higher list or table; not decided";
+const NO_ELEMENT_ORIGIN: &str =
+    "codex does not name this layer for every element of the list; not decided";
+const MERGED_SWITCH: &str = "codex may keep the lower switch under the higher table; not decided";
+/// The features whose lower boolean codex keeps when a higher layer holds a table.
+const MERGED_SWITCHES: [&str; 4] = ["code_mode", "multi_agent_v2", "network_proxy", "sleep_tool"];
+const LIMITED: &str = "a requirement limits or replaces this key; not decided";
+const REQUIREMENTS_UNREAD: &str = "codex's requirements were not read; not decided";
+const SERVER: &str = "codex may turn a server off elsewhere; not decided";
 const DIFFERS: &str = "codex does not report this as the value in use; not decided";
 
 /// One layer of the reply.
-struct Layer<'a> {
-    name: &'a Value,
-    kind: &'a str,
-    source: PathBuf,
-    disabled: Option<&'a str>,
-    config: Option<&'a Map<String, Value>>,
+pub(crate) struct Layer<'a> {
+    pub(crate) name: &'a Value,
+    pub(crate) kind: &'a str,
+    pub(crate) source: PathBuf,
+    pub(crate) disabled: Option<&'a str>,
+    pub(crate) config: Option<&'a Map<String, Value>>,
 }
 
 impl Layer<'_> {
-    fn known(&self) -> bool {
+    pub(crate) fn known(&self) -> bool {
         KNOWN_LAYERS.contains(&self.kind)
     }
 }
@@ -208,7 +216,97 @@ pub fn map_config_read(
         readings: rows.into_iter().map(|row| row.2).collect(),
         skipped_layers,
         not_observed,
+        trust: None,
+        loaded_skills: Vec::new(),
     })
+}
+
+/// [`map_config_read`] with what codex's `configRequirements/read` answered; `None` when
+/// that request failed. A key a requirement limits or replaces is not decided, because
+/// `config/read` does not show a limit and can credit a required value to a user's file.
+pub fn map_config_read_required(
+    knowledge: &KnowledgeFile,
+    harness_version: &str,
+    result: &Value,
+    requirements: Option<&Value>,
+) -> Result<SettingsMap, UsherError> {
+    let mut map = map_config_read(knowledge, harness_version, result)?;
+    // Only an explicit answer counts: `null` there means no limits.
+    let (limited, why) = match requirements.and_then(|reply| reply.get("requirements")) {
+        Some(limits) => (limited_keys(Some(limits)), LIMITED),
+        None => (
+            [
+                "approval_policy",
+                "approvals_reviewer",
+                "sandbox_mode",
+                "web_search",
+                "features",
+                "model_provider",
+                "model_providers",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            REQUIREMENTS_UNREAD,
+        ),
+    };
+    for reading in &mut map.readings {
+        let decided = matches!(
+            reading.status,
+            ReadingStatus::InEffect | ReadingStatus::Shadowed
+        );
+        let hit = limited.iter().any(|key| under(&reading.key, key));
+        // codex can turn a server off for reasons `config/read` does not show.
+        let server = under(&reading.key, "mcp_servers") && reading.key.ends_with(".enabled");
+        if decided && (hit || server) {
+            reading.status = ReadingStatus::NotDecided;
+            reading.value = None;
+            reading.note = Some(if hit { why } else { SERVER }.to_string());
+        }
+    }
+    Ok(map)
+}
+
+/// Whether the printed key is `table` or sits under it.
+pub(crate) fn under(key: &str, table: &str) -> bool {
+    key.strip_prefix(table)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The printed keys a requirements reply limits or replaces.
+fn limited_keys(requirements: Option<&Value>) -> Vec<String> {
+    let has = |field: &str| {
+        requirements
+            .and_then(|r| r.get(field))
+            .filter(|v| !v.is_null())
+    };
+    let mut keys = Vec::new();
+    for (field, limits) in [
+        ("allowedApprovalPolicies", &["approval_policy"][..]),
+        (
+            "allowedApprovalsReviewers",
+            &["approvals_reviewer", "features.guardianv2"][..],
+        ),
+        ("allowedSandboxModes", &["sandbox_mode"][..]),
+        ("allowedWebSearchModes", &["web_search"][..]),
+        ("modelProvider", &["model_provider"][..]),
+    ] {
+        if has(field).is_some() {
+            keys.extend(limits.iter().map(|key| key.to_string()));
+        }
+    }
+    for (field, table) in [
+        ("featureRequirements", "features"),
+        ("modelProviders", "model_providers"),
+    ] {
+        if let Some(named) = has(field).and_then(Value::as_object) {
+            keys.extend(
+                named
+                    .keys()
+                    .map(|name| print_path(&[table.to_string(), name.clone()])),
+            );
+        }
+    }
+    keys
 }
 
 fn refused(check: &str, status: &str) -> UsherError {
@@ -221,7 +319,7 @@ fn refused(check: &str, status: &str) -> UsherError {
 }
 
 /// The reply's layers, highest first as codex sends them.
-fn layers(result: &Value) -> Result<Vec<Layer<'_>>, UsherError> {
+pub(crate) fn layers(result: &Value) -> Result<Vec<Layer<'_>>, UsherError> {
     let Some(layers) = result.get("layers").and_then(Value::as_array) else {
         return Err(refused(
             "the reply lists its layers",
@@ -330,6 +428,13 @@ fn winner(
     let &(highest, value) = enabled.first()?;
     // A table's own row says it is not decided, and it replaces what is below it.
     if value.is_object() {
+        if path.len() == 2
+            && path[0] == "features"
+            && MERGED_SWITCHES.contains(&path[1].as_str())
+            && enabled.iter().any(|(_, lower)| lower.is_boolean())
+        {
+            return Some(Winner::Undecided(MERGED_SWITCH));
+        }
         return Some(Winner::Layer(highest));
     }
     let (rank, value) = if value.is_array() {
@@ -356,11 +461,26 @@ fn winner(
         }
         enabled[at]
     };
+    if let Some(items) = value.as_array()
+        && !items.iter().enumerate().all(|(index, item)| {
+            item.is_object()
+                || item.is_array()
+                || origin_of(result, &format!("{}.{index}", path.join(".")))
+                    == Some(layers[rank].name)
+        })
+    {
+        return Some(Winner::Undecided(NO_ELEMENT_ORIGIN));
+    }
     if effective(result, path) == Some(value) {
         Some(Winner::Layer(rank))
     } else {
         Some(Winner::Undecided(DIFFERS))
     }
+}
+
+/// The layer name codex gives as the origin of one printed key.
+fn origin_of<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
+    result.get("origins")?.get(key)?.get("name")
 }
 
 /// The value codex says it uses at `path`.
@@ -497,7 +617,7 @@ fn holds(table: &Map<String, Value>, path: &[String]) -> bool {
 
 /// Segments joined with `.`; a segment with a dot, whitespace or a quote prints as a JSON
 /// string so it stays one segment.
-fn print_path(segments: &[String]) -> String {
+pub(crate) fn print_path(segments: &[String]) -> String {
     segments
         .iter()
         .map(|segment| {

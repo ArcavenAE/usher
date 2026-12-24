@@ -11,6 +11,9 @@ usher-core.workspace = true
 usher-knowledge.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
 [dev-dependencies]
 usher-testkit.workspace = true
 usher-knowledge = { workspace = true, features = ["test-keys"] }

@@ -115,6 +115,16 @@ pub struct SkippedLayer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotObserved {
+    /// The harness's requirements were not read, so limits on values are not known.
+    RequirementsNotRead(String),
+    /// A requirement forces plugins on, so the harness may have dialled out at start.
+    PluginsForcedByRequirement,
+    /// codex was not started, for this reason.
+    CodexNotRun(String),
+    /// Managed config and requirements delivered by a vendor's cloud need a sign-in.
+    CloudManagedConfig,
+    /// The harness did not say which skills it loads; the reason names the request.
+    SkillsNotRead(String),
     /// Command-line settings and flags at launch.
     CommandLine,
     /// The values of the settings `env` object.
@@ -152,6 +162,50 @@ pub struct SettingsMap {
     pub skipped_layers: Vec<SkippedLayer>,
     /// What the map does not observe, for the items that apply to this environment.
     pub not_observed: Vec<NotObserved>,
+    /// Whether the harness trusts the directory's repository root, when usher read it.
+    pub trust: Option<TrustReading>,
+    /// Project skills the harness says it loads.
+    pub loaded_skills: Vec<LoadedSkill>,
+}
+
+/// What a harness's own trust record says about one repository root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrustState {
+    /// The record says the root is trusted.
+    Trusted,
+    /// The record says it is not.
+    NotTrusted,
+    /// There is no record for this root.
+    NotRecorded,
+    /// Usher could not read or confirm the record; the note says why.
+    NotChecked,
+}
+
+/// The trust reading for one repository root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustReading {
+    /// The repository root.
+    pub root: PathBuf,
+    /// What the record says.
+    pub state: TrustState,
+    /// The file that holds the record.
+    pub source_path: PathBuf,
+    /// Why, or how far the answer goes.
+    pub note: Option<String>,
+}
+
+/// One skill a harness says it loads, as metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSkill {
+    /// The skill's name.
+    pub name: String,
+    /// Its file.
+    pub path: PathBuf,
+    /// The harness's word for where it comes from.
+    pub scope: String,
+    /// Whether the harness has it enabled, when usher gave it the user's switches.
+    pub enabled: Option<bool>,
 }
 
 /// The port an adapter implements to map its settings.
@@ -162,4 +216,16 @@ pub trait SettingsMapper {
         listing: &SourceListing,
         context: &LaunchContext,
     ) -> Result<SettingsMap, UsherError>;
+}
+
+/// The port for one exchange with a harness's app server over standard input and output.
+pub trait AppServer {
+    /// Sends `requests` in order after the handshake and returns each result or error.
+    /// The child gets `PATH` and `env` only, and is stopped at `deadline`.
+    fn exchange(
+        &self,
+        env: &[(&str, &str)],
+        requests: &[(&str, serde_json::Value)],
+        deadline: std::time::Duration,
+    ) -> Result<Vec<Result<serde_json::Value, String>>, String>;
 }
