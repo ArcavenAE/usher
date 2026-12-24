@@ -320,6 +320,11 @@ fn converse(
 
 #[cfg(test)]
 mod guard_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
 
     #[test]
@@ -339,17 +344,26 @@ mod guard_tests {
         );
     }
 
+    /// Hands out one line per read, and counts the reads.
+    struct Lines(Arc<AtomicUsize>);
+
+    impl Read for Lines {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.fetch_add(1, Ordering::SeqCst) >= 100 {
+                return Ok(0);
+            }
+            into[..2].copy_from_slice(b"x\n");
+            Ok(2)
+        }
+    }
+
     #[test]
     fn no_more_than_the_queue_waits() {
-        let many = "x\n".repeat(100);
-        let lines = read_lines(std::io::Cursor::new(many.into_bytes()));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let lines = read_lines(Lines(Arc::clone(&reads)));
         thread::sleep(Duration::from_millis(200));
-        // The reader is blocked: what is queued, plus the one it is handing over.
-        let mut waiting = 0;
-        while lines.try_recv().is_ok() && waiting < QUEUE {
-            waiting += 1;
-        }
-        assert_eq!(waiting, QUEUE);
-        assert_eq!(lines.iter().count(), 100 - QUEUE - 1);
+        // The queue is full and the reader holds one more line.
+        assert!(reads.load(Ordering::SeqCst) <= QUEUE + 1);
+        assert_eq!(lines.iter().count(), 100);
     }
 }
