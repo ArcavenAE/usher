@@ -573,3 +573,22 @@ fn a_link_to_a_config_file_is_followed() {
     rig.map().expect("a map");
     assert!(rig.seen("config.toml").contains("kept-model"));
 }
+
+// codex answers skills/list with an error entry, not a failed request, when it cannot
+// load the config for a directory.
+#[test]
+fn an_error_entry_in_skills_list_is_not_read_as_no_skills() {
+    let rig = Rig::new("");
+    rig.reply(
+        "4",
+        r#"{"id":4,"result":{"data":[{"cwd":"/x","skills":[],"errors":[{"path":"/x","message":"marker-load-message"}]}]}}"#,
+    );
+    let map = rig.map().expect("a map");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::SkillsNotRead(_))),
+        "a config codex could not load is not read as no skills"
+    );
+    assert!(!format!("{map:?}").contains("marker-load-message"));
+}
