@@ -1308,3 +1308,56 @@ fn codex_is_not_started_for_a_marker_usher_cannot_carry() {
         assert!(why.contains("project_root_markers"), "{marker:?}: {why}");
     }
 }
+
+/// Maps `directory` as written, with the real home at `home`, creating nothing for it.
+fn map_as_written(rig: &Rig, home: &str, directory: &Path) -> Result<SettingsMap, UsherError> {
+    let path = format!("{}:/usr/bin:/bin", rig.path("bin").display());
+    let runner = ProcessRunner::with_parent_environment(vec![("PATH".to_string(), path)]);
+    map_codex(
+        &KnowledgeFile::embedded().expect("embedded"),
+        &runner,
+        &CodexRead {
+            harness_version: "0.160.1",
+            codex_home: &rig.path(home),
+            directory,
+            repo: None,
+            state_dir: &rig.path("state"),
+        },
+    )
+}
+
+// usher and codex would resolve it against different working directories.
+#[test]
+fn a_relative_directory_is_refused() {
+    let rig = Rig::new("");
+    let refused = map_as_written(&rig, "real", Path::new("work/plain")).expect_err("refused");
+    assert!(refused.to_string().contains("absolute"), "{refused}");
+    assert_eq!(rig.seen("args"), "");
+}
+
+// codex drops `..` from the text before the file system sees the path.
+#[test]
+fn a_directory_is_walked_as_codex_normalizes_it() {
+    let rig = Rig::new("");
+    git(&rig, "u");
+    for dir in ["u/.codex", "u/work/plain", "far/a/b", "outside"] {
+        fs::create_dir_all(rig.path(dir)).expect("dir");
+    }
+    std::os::unix::fs::symlink(rig.path("far/a/b"), rig.path("outside/l")).expect("link");
+    let written = rig.path("outside/l/../../u/work/plain");
+    let map = map_as_written(&rig, "u/.codex", &written).expect("a map");
+    assert_eq!(rig.seen("args"), "", "codex was not started");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::CodexNotRun(_)))
+    );
+}
+
+#[test]
+fn a_marker_that_cannot_be_made_is_named() {
+    let rig = Rig::new("project_root_markers = [\".git/HEAD/x\"]\n");
+    let refused = rig.map().expect_err("refused");
+    assert!(refused.to_string().contains(".git/HEAD/x"), "{refused}");
+    assert!(rig.state_is_empty());
+}
