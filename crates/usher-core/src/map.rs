@@ -115,6 +115,8 @@ pub struct SkippedLayer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotObserved {
+    /// Managed config and requirements delivered by a vendor's cloud need a sign-in.
+    CloudManagedConfig,
     /// The harness did not say which skills it loads; the reason names the request.
     SkillsNotRead(String),
     /// Command-line settings and flags at launch.
