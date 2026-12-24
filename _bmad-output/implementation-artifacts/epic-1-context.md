@@ -26,7 +26,7 @@ A person lists every settings source on their host and sees, per launch context,
 
 ## Requirements & Constraints
 
-- Observation changes nothing: only known keys are read, credentials and trust records are never read or written, and credentials are reported by presence, never value.
+- Observation changes nothing: only known keys are read, credentials are never read or written; trust records are read by key only and never written, and credentials are reported by presence, never value.
 - Every check stamps the harness version it assumes; every coded check is deterministic and tested.
 - Per-person data never enters git; client names stay out of the repo.
 - macOS first; Linux likely; Windows open.

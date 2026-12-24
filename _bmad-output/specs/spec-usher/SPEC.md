@@ -83,7 +83,7 @@ Release for each capability, and the spine decisions that govern it, are in `cap
 - Every change is shown first and made only on confirmation. An agent working for the person confirms as the person can (operator ruling, 2026-11-08); the journal records the confirming surface; the background service never applies (AD-4).
 - Observing changes no harness state; harness calls that can reset, fix, update or purge are never made. Tested invariant, may gate (PRD §5, SM-5, AD-9).
 - Nothing leaves the host unless the person opts in per collector after seeing what is sent; `DO_NOT_TRACK` keeps reporting off; the off switch gates the code path (FR-29, FR-39, AD-14).
-- Derived state, never content: session records are parsed by named fields only; credential values and folder-trust records are never read or written; a credential is recorded as present (PRD §5, AD-8).
+- Derived state, never content: session records are parsed by named fields only; credentials are never read or written; trust records are read by key only and never written; a credential is recorded as present (PRD §5, AD-8).
 - Usher never writes a managed or device-management layer, an entry the person marked personal, or a file holding credentials; it is never the sole configuration authority (FR-49, FR-64).
 - Precedence is the harness's. Facts about a harness live in signed, referenced harness knowledge that updates without a client release (FR-1, FR-30, FR-31, AD-6, AD-12).
 - Local observation runs from install, limited to harness-knowledge locations until the person confirms directories; no home-wide sweep (PRD §5, AD-10).

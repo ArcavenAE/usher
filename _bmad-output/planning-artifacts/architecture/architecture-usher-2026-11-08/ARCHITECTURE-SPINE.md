@@ -143,7 +143,7 @@ no adapter depends on another adapter.
   own; over the disk budget it tells the person and lets them prune. The journal exports as JSON
   lines.
 
-### AD-8: Only known keys are read; credentials and trust records are never read or written
+### AD-8: Only known keys are read; credentials are never read or written; trust records are read by key only and never written
 
 - **Binds:** FR-64, FR-39, SOUL §3, ADR-009 [ADOPTED]
 - **Prevents:** usher taking custody of bearer material, and a new harness key leaking a secret
