@@ -706,13 +706,20 @@ fn trust(
 /// The one trust field of `root`'s record. The reason for a failure never quotes the file.
 fn record(path: &Path, root: &Path, key: &str) -> Result<Option<bool>, String> {
     let unread = |why: std::io::Error| format!("the state file cannot be read: {}", why.kind());
-    if !std::fs::metadata(path).map_err(unread)?.is_file() {
+    // One descriptor for the check and the read; no wait on a pipe. A link is followed.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::fcntl::OFlag::O_NONBLOCK.bits(),
+    );
+    let file = options.open(path).map_err(unread)?;
+    if !file.metadata().map_err(unread)?.is_file() {
         return Err("the state file is not a regular file".to_string());
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(unread)?
-        .take(STATE_LIMIT + 1)
+    file.take(STATE_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(unread)?;
     if bytes.len() as u64 > STATE_LIMIT {

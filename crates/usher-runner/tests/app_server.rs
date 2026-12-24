@@ -52,16 +52,19 @@ fn the_child_gets_path_and_the_named_pairs_only() {
         "#!/bin/sh\nenv > '{}'\nwhile IFS= read -r l; do case \"$l\" in *'\"id\":1'*) echo '{{\"id\":1,\"result\":{{}}}}';; *'\"id\":2'*) echo '{{\"id\":2,\"result\":{{\"ok\":true}}}}';; esac; done\n",
         seen.display()
     );
+    let home = scratch.root().join("fixture-home");
+    fs::create_dir(&home).expect("home");
+    let home = home.display().to_string();
     let answers = runner(&scratch, &script)
         .exchange(
-            &[("HOME", "/tmp/fixture-home")],
+            &[("HOME", &home)],
             &[("config/read", serde_json::json!({}))],
             Duration::from_secs(10),
         )
         .expect("an exchange");
     assert_eq!(answers, vec![Ok(serde_json::json!({"ok": true}))]);
     let env = fs::read_to_string(seen).expect("the child's environment");
-    assert!(env.contains("HOME=/tmp/fixture-home"));
+    assert!(env.contains(&format!("HOME={home}")));
     assert!(!env.contains("marker-"), "{env}");
     let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
     for name in &names {
@@ -174,4 +177,18 @@ fn an_answer_of_four_megabytes_is_accepted() {
         answers[0].as_ref().map(|v| v.as_str().map(str::len)),
         Ok(Some(4_000_000))
     );
+}
+
+#[test]
+fn a_home_that_is_missing_is_refused() {
+    let scratch = ScratchHome::new().expect("scratch");
+    let missing = scratch.root().join("no-home").display().to_string();
+    let refused = runner(&scratch, "#!/bin/sh\nsleep 30\n")
+        .exchange(
+            &[("HOME", &missing)],
+            &[("config/read", serde_json::json!({}))],
+            Duration::from_secs(2),
+        )
+        .expect_err("no home");
+    assert!(refused.contains("HOME"), "{refused}");
 }

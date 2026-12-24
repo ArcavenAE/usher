@@ -1,9 +1,11 @@
 //! Story 1.10, part B: the reduced copy of the codex home and the app-server read.
 //!
 //! codex's app server writes into its home, so it runs against a new private directory
-//! that holds a rebuilt `config.toml` and nothing else. The rebuild is an allowlist: a
-//! value is copied only where its key cannot carry a credential. Everything else is left
-//! out and named. The server gets `PATH` and three directories of usher's own.
+//! that holds a rebuilt `config.toml` and nothing else. The rebuild is an allowlist of
+//! keys, and a key with a closed set of values is kept only for a value of the set. The
+//! rest is left out and named, and no comment is copied. Text a user typed into a kept
+//! name or value is passed on. The server gets `PATH` and three directories of usher's
+//! own. A run that is killed leaves its copy behind.
 
 use std::{
     fs::{self, DirBuilder, OpenOptions},
@@ -32,16 +34,19 @@ use crate::{
 const DEADLINE: Duration = Duration::from_secs(20);
 /// The largest config file usher reads.
 const FILE_LIMIT: u64 = 1024 * 1024;
-/// What every copy directory's name starts with, and the age at which one left by a killed
-/// run is removed.
+/// What every copy directory's name starts with.
 const PREFIX: &str = "codex-read-";
-const STALE: Duration = Duration::from_secs(3600);
+const PROFILE: &str = "not given to codex by usher: codex refuses this key at start";
+const LOWER: &str = "the user file sets this key and usher did not give it to codex; not decided";
+const PLUGINS: &str = "usher turns plugins off for this read; not decided";
+/// The layer types codex ranks below the user's file.
+const BELOW_USER: [&str; 4] = ["mdm", "system", "packagedDefaults", "enterpriseManaged"];
 const WITHHELD: &str = "not given to codex by usher; value not read";
 /// A stand-in that lets codex accept a server entry whose transport was left out.
 const STAND_IN_COMMAND: &str = "usher-withheld";
 const STAND_IN_URL: &str = "https://withheld.invalid/";
 
-/// A config file with every value that can carry a secret replaced.
+/// A config file rebuilt from the allowlisted keys.
 #[derive(Debug)]
 pub struct ReducedConfig {
     /// The file to give codex.
@@ -90,26 +95,24 @@ fn keep(path: &[String], item: &Item) -> Keep {
         .as_array()
         .is_some_and(|list| list.iter().all(|entry| entry.as_str().is_some()));
     let kept = |yes: bool| if yes { Keep::Value } else { Keep::Leave };
+    let among = |set: &[&str]| kept(item.as_str().is_some_and(|value| set.contains(&value)));
     match parts.as_slice() {
-        [
-            "model"
-            | "model_provider"
-            | "model_reasoning_effort"
-            | "model_reasoning_summary"
-            | "model_verbosity"
-            | "approvals_reviewer"
-            | "sandbox_mode"
-            | "web_search"
-            | "profile"
-            | "personality"
-            | "service_tier"
-            | "review_model"
-            | "file_opener"
-            | "forced_login_method"
-            | "cli_auth_credentials_store",
-        ] => kept(text),
+        ["approval_policy"] if !table => among(&["untrusted", "on-failure", "on-request", "never"]),
+        ["approvals_reviewer"] => among(&["user", "auto_review", "guardian_subagent"]),
+        ["sandbox_mode"] => among(&["read-only", "workspace-write", "danger-full-access"]),
+        ["web_search"] => among(&["disabled", "cached", "indexed", "live"]),
+        ["model_reasoning_effort"] => among(&["none", "minimal", "low", "medium", "high", "xhigh"]),
+        ["model_reasoning_summary"] => among(&["auto", "concise", "detailed", "none"]),
+        ["model_verbosity"] => among(&["low", "medium", "high"]),
+        ["forced_login_method"] => among(&["chatgpt", "api"]),
+        ["cli_auth_credentials_store"] => among(&["file", "keyring", "auto", "ephemeral"]),
+        ["file_opener"] => among(&["vscode", "vscode-insiders", "windsurf", "cursor", "none"]),
+        ["personality"] => among(&["none", "friendly", "pragmatic"]),
+        ["service_tier"] => among(&["fast", "flex", "priority", "ultrafast"]),
+        ["projects", _, "trust_level"] => among(&["trusted", "untrusted"]),
+        ["model_providers", _, "wire_api"] => among(&["responses"]),
+        ["model" | "model_provider" | "review_model"] => kept(text),
         ["approval_policy"] if table => Keep::Descend,
-        ["approval_policy"] => kept(text),
         ["approval_policy", ..] if table => Keep::Descend,
         ["approval_policy", ..] => kept(flag),
         ["model_context_window" | "model_auto_compact_token_limit" | "project_doc_max_bytes"] => {
@@ -126,7 +129,6 @@ fn keep(path: &[String], item: &Item) -> Keep {
         ["project_doc_fallback_filenames" | "project_root_markers"] => kept(names),
         ["projects" | "features" | "agents" | "mcp_servers" | "model_providers"] => Keep::Descend,
         ["projects", _] => Keep::Descend,
-        ["projects", _, "trust_level"] => kept(text),
         ["features" | "agents", ..] if table => Keep::Descend,
         ["features", ..] => kept(flag),
         ["agents", ..] => kept(flag || number),
@@ -135,11 +137,29 @@ fn keep(path: &[String], item: &Item) -> Keep {
         ["mcp_servers", _, "url"] => Keep::StandIn(STAND_IN_URL),
         ["mcp_servers", _, "enabled"] => kept(flag),
         ["mcp_servers", _, "startup_timeout_sec" | "tool_timeout_sec"] => kept(number),
-        ["model_providers", _, "name" | "wire_api"] => kept(text),
+        ["model_providers", _, "name"] => kept(text),
         ["model_providers", _, "requires_openai_auth"] => kept(flag),
         ["model_providers", _, "auth" | "aws" | "gateway_oauth"] => Keep::LeaveTable,
         _ if table => Keep::Descend,
         _ => Keep::Leave,
+    }
+}
+
+/// A new item holding only the value, so no comment or formatting comes with it.
+fn fresh(item: &Item) -> Option<Item> {
+    if let Some(value) = item.as_bool() {
+        Some(toml_edit::value(value))
+    } else if let Some(value) = item.as_integer() {
+        Some(toml_edit::value(value))
+    } else if let Some(value) = item.as_str() {
+        Some(toml_edit::value(value))
+    } else {
+        let entries: Option<toml_edit::Array> = item
+            .as_array()?
+            .iter()
+            .map(|entry| entry.as_str())
+            .collect();
+        Some(toml_edit::value(entries?))
     }
 }
 
@@ -148,9 +168,12 @@ fn rebuild(from: &dyn TableLike, path: &mut Vec<String>, left_out: &mut Vec<Stri
     for (name, item) in from.iter() {
         path.push(name.to_string());
         match keep(path, item) {
-            Keep::Value => {
-                to.insert(name, item.clone());
-            }
+            Keep::Value => match fresh(item) {
+                Some(value) => {
+                    to.insert(name, value);
+                }
+                None => left_out.push(print_path(path)),
+            },
             Keep::StandIn(value) => {
                 to.insert(name, toml_edit::value(value));
                 left_out.push(print_path(path));
@@ -172,7 +195,7 @@ fn rebuild(from: &dyn TableLike, path: &mut Vec<String>, left_out: &mut Vec<Stri
     to
 }
 
-/// Rebuilds a config file from the values that cannot carry a secret.
+/// Rebuilds a config file from the allowlisted keys, without its comments.
 ///
 /// # Errors
 ///
@@ -245,7 +268,6 @@ impl Workspace {
     fn create(state_dir: &Path, config: &str) -> io::Result<Workspace> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(state_dir)?;
-        remove_stale(state_dir);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -274,25 +296,6 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // Only the directory this value made. A failure leaves it for the next run.
         let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// Removes copies a killed run left behind: directories with usher's own prefix, an hour old.
-fn remove_stale(state_dir: &Path) {
-    let Ok(entries) = fs::read_dir(state_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let ours = entry.file_name().to_string_lossy().starts_with(PREFIX);
-        let old = entry
-            .metadata()
-            .ok()
-            .filter(fs::Metadata::is_dir)
-            .and_then(|found| found.modified().ok()?.elapsed().ok())
-            .is_some_and(|age| age > STALE);
-        if ours && old {
-            let _ = fs::remove_dir_all(entry.path());
-        }
     }
 }
 
@@ -351,17 +354,46 @@ pub fn map_codex(
             "run codex in the directory to see its own message",
         )
     })?;
-    let requirements = next().ok();
+    let requirements = next();
     let skills = next();
 
     let mut map = map_config_read_required(
         knowledge,
         read.harness_version,
         &result,
-        requirements.as_ref(),
+        requirements.as_ref().ok(),
     )?;
+    match &requirements {
+        Err(why) => map
+            .not_observed
+            .push(NotObserved::RequirementsNotRead(format!(
+                "configRequirements/read failed with {why}"
+            ))),
+        Ok(reply) => match reply.get("requirements") {
+            None => map.not_observed.push(NotObserved::RequirementsNotRead(
+                "the reply has no requirements field".to_string(),
+            )),
+            Some(limits) => {
+                let forced = limits
+                    .get("featureRequirements")
+                    .and_then(|features| features.get("plugins"));
+                if forced.and_then(Value::as_bool) == Some(true) {
+                    map.not_observed
+                        .push(NotObserved::PluginsForcedByRequirement);
+                }
+            }
+        },
+    }
     let repo = read.repo.as_deref();
     map.trust = repo.and_then(|root| read_trust(knowledge, read.harness_version, &result, root));
+    if let (Some(root), Some(trust)) = (repo, map.trust.as_mut()) {
+        let root = root.display().to_string();
+        let key = print_path(&["projects".to_string(), root, "trust_level".to_string()]);
+        if reduced.left_out.contains(&key) {
+            trust.state = TrustState::NotChecked;
+            trust.note = Some("usher did not give codex this record".to_string());
+        }
+    }
     match skills {
         Ok(skills) => {
             map.loaded_skills = project_skills(&skills, repo.unwrap_or(read.directory));
@@ -376,7 +408,13 @@ pub fn map_codex(
         ))),
     }
     map.not_observed.push(NotObserved::CloudManagedConfig);
+    if reduced.left_out.iter().any(|key| under(key, "skills")) {
+        for skill in &mut map.loaded_skills {
+            skill.enabled = None;
+        }
+    }
     withhold(&mut map, &reduced.left_out, &copy.join("config.toml"));
+    drop_session_flags(&mut map);
     restore_paths(&mut map, &copy, read.codex_home);
     Ok(map)
 }
@@ -394,16 +432,30 @@ fn reports_errors(result: &Value) -> bool {
 }
 
 /// Marks every key the copy left out: no value, and said to be left out. A key codex did
-/// not echo back still gets its row.
+/// not echo back still gets its row, except a trust record. A lower layer's value is not
+/// called in effect, since the user's own value was not there to outrank it.
 fn withhold(map: &mut SettingsMap, left_out: &[String], copy_file: &Path) {
     for key in left_out {
+        if under(key, "projects") || under(key, "hooks.state") {
+            continue;
+        }
+        let why = if key == "profile" { PROFILE } else { WITHHELD };
         let mut named = false;
         for reading in &mut map.readings {
-            if reading.layer == "user" && under(&reading.key, key) {
+            if !under(&reading.key, key) {
+                continue;
+            }
+            if reading.layer == "user" {
                 named = true;
                 reading.status = ReadingStatus::ValueNotRead;
                 reading.value = None;
-                reading.note = Some(WITHHELD.to_string());
+                reading.note = Some(why.to_string());
+            } else if BELOW_USER.contains(&reading.layer.as_str())
+                && reading.status == ReadingStatus::InEffect
+            {
+                reading.status = ReadingStatus::NotDecided;
+                reading.value = None;
+                reading.note = Some(LOWER.to_string());
             }
         }
         if !named {
@@ -415,11 +467,57 @@ fn withhold(map: &mut SettingsMap, left_out: &[String], copy_file: &Path) {
                 status: ReadingStatus::ValueNotRead,
                 entry_index: None,
                 value: None,
-                note: Some(WITHHELD.to_string()),
+                note: Some(why.to_string()),
             });
         }
     }
     map.readings.sort_by(|a, b| a.key.cmp(&b.key));
+}
+
+/// The only session flags are the ones usher passed, so their rows are not the person's
+/// settings, and the key they set is not decided.
+fn drop_session_flags(map: &mut SettingsMap) {
+    map.readings
+        .retain(|reading| reading.layer != "sessionFlags");
+    map.skipped_layers
+        .retain(|skipped| skipped.layer != "sessionFlags");
+    for reading in &mut map.readings {
+        if under(&reading.key, "features.plugins") {
+            reading.status = ReadingStatus::NotDecided;
+            reading.value = None;
+            reading.note = Some(PLUGINS.to_string());
+        }
+    }
+}
+
+/// `text` with every mention of the directory `from`, as whole path components, naming
+/// `to` instead.
+fn renamed(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let mut next = after.chars();
+        let longer = match next.next() {
+            Some('.') => next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => c.is_alphanumeric() || c == '-' || c == '_',
+            None => false,
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(if longer { from } else { to });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rename_value(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => *text = renamed(text, from, to),
+        Value::Array(items) => items.iter_mut().for_each(|v| rename_value(v, from, to)),
+        Value::Object(map) => map.values_mut().for_each(|v| rename_value(v, from, to)),
+        _ => {}
+    }
 }
 
 /// Puts the real codex home back where the reply names the copy.
@@ -432,11 +530,16 @@ fn restore_paths(map: &mut SettingsMap, copy: &Path, real: &Path) {
     let (from, to) = (copy.display().to_string(), real.display().to_string());
     for reading in &mut map.readings {
         restore(&mut reading.source_path);
-        if let Some(Value::String(text)) = &mut reading.value
-            && text.starts_with(&from)
-        {
-            *text = text.replacen(&from, &to, 1);
+        reading.key = renamed(&reading.key, &from, &to);
+        if let Some(value) = &mut reading.value {
+            rename_value(value, &from, &to);
         }
+        if let Some(note) = &mut reading.note {
+            *note = renamed(note, &from, &to);
+        }
+    }
+    for skipped in &mut map.skipped_layers {
+        skipped.reason = renamed(&skipped.reason, &from, &to);
     }
     if let Some(trust) = &mut map.trust {
         restore(&mut trust.source_path);
@@ -462,21 +565,38 @@ pub fn read_trust(
         .keys()
         .first()?;
     let layers = layers(result).ok()?;
-    let root_text = root.to_str()?;
-    let found = layers
+    // codex records a directory by its resolved path or by the path as given.
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(resolved) = fs::canonicalize(root)
+        && resolved != root
+    {
+        roots.insert(0, resolved);
+    }
+    let found: Vec<(Option<&str>, PathBuf)> = roots
         .iter()
-        .filter(|layer| layer.kind != "project" && layer.disabled.is_none())
-        .find_map(|layer| {
-            let level = layer.config?.get("projects")?.get(root_text)?.get(key)?;
-            Some((level.as_str(), layer.source.clone()))
-        });
+        .filter_map(|root| {
+            let root = root.to_str()?;
+            layers
+                .iter()
+                .filter(|l| l.known() && l.kind != "project" && l.disabled.is_none())
+                .find_map(|layer| {
+                    let level = layer.config?.get("projects")?.get(root)?.get(key)?;
+                    Some((level.as_str(), layer.source.clone()))
+                })
+        })
+        .collect();
     let mut note = None;
-    let (mut state, source_path) = match found {
-        Some((Some("trusted"), source)) => (TrustState::Trusted, source),
-        Some((Some("untrusted"), source)) => (TrustState::NotTrusted, source),
-        Some((_, source)) => {
-            note = Some("the trust level is not one usher knows".to_string());
-            (TrustState::NotChecked, source)
+    let (mut state, source_path) = match found.first() {
+        Some((level, source)) => {
+            let state = match level {
+                Some("trusted") => TrustState::Trusted,
+                Some("untrusted") => TrustState::NotTrusted,
+                _ => {
+                    note = Some("the trust level is not one usher knows".to_string());
+                    TrustState::NotChecked
+                }
+            };
+            (state, source.clone())
         }
         None => {
             note = Some(
@@ -489,15 +609,32 @@ pub fn read_trust(
             )
         }
     };
-    let mut project = layers.iter().filter(|layer| layer.kind == "project");
+    let folders: Vec<PathBuf> = roots
+        .iter()
+        .map(|root| root.join(".codex/config.toml"))
+        .collect();
+    let mut project = layers
+        .iter()
+        .filter(|layer| layer.kind == "project" && folders.contains(&layer.source));
     let disagrees = match state {
         TrustState::Trusted => project.any(|layer| layer.disabled.is_some()),
-        TrustState::NotTrusted => project.any(|layer| layer.disabled.is_none()),
+        TrustState::NotTrusted | TrustState::NotRecorded => {
+            project.any(|layer| layer.disabled.is_none())
+        }
         _ => false,
     };
-    if disagrees {
+    let unsure = if found.iter().any(|(level, _)| *level != found[0].0) {
+        Some("the records for this directory's two paths disagree")
+    } else if root.join(".git").is_file() {
+        Some("a linked worktree; codex may read the main repository's record")
+    } else if disagrees {
+        Some("the record and the project layer codex loads disagree")
+    } else {
+        None
+    };
+    if let Some(why) = unsure {
         state = TrustState::NotChecked;
-        note = Some("the record and the project layer codex loads disagree".to_string());
+        note = Some(why.to_string());
     }
     Some(TrustReading {
         root: root.to_path_buf(),

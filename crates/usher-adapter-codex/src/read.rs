@@ -67,6 +67,7 @@ const MERGED_SWITCH: &str = "codex may keep the lower switch under the higher ta
 const MERGED_SWITCHES: [&str; 4] = ["code_mode", "multi_agent_v2", "network_proxy", "sleep_tool"];
 const LIMITED: &str = "a requirement limits or replaces this key; not decided";
 const REQUIREMENTS_UNREAD: &str = "codex's requirements were not read; not decided";
+const SERVER: &str = "codex may turn a server off elsewhere; not decided";
 const DIFFERS: &str = "codex does not report this as the value in use; not decided";
 
 /// One layer of the reply.
@@ -79,7 +80,7 @@ pub(crate) struct Layer<'a> {
 }
 
 impl Layer<'_> {
-    fn known(&self) -> bool {
+    pub(crate) fn known(&self) -> bool {
         KNOWN_LAYERS.contains(&self.kind)
     }
 }
@@ -230,8 +231,9 @@ pub fn map_config_read_required(
     requirements: Option<&Value>,
 ) -> Result<SettingsMap, UsherError> {
     let mut map = map_config_read(knowledge, harness_version, result)?;
-    let (limited, why) = match requirements {
-        Some(reply) => (limited_keys(reply.get("requirements")), LIMITED),
+    // Only an explicit answer counts: `null` there means no limits.
+    let (limited, why) = match requirements.and_then(|reply| reply.get("requirements")) {
+        Some(limits) => (limited_keys(Some(limits)), LIMITED),
         None => (
             [
                 "approval_policy",
@@ -253,10 +255,12 @@ pub fn map_config_read_required(
             ReadingStatus::InEffect | ReadingStatus::Shadowed
         );
         let hit = limited.iter().any(|key| under(&reading.key, key));
-        if decided && hit {
+        // codex can turn a server off for reasons `config/read` does not show.
+        let server = under(&reading.key, "mcp_servers") && reading.key.ends_with(".enabled");
+        if decided && (hit || server) {
             reading.status = ReadingStatus::NotDecided;
             reading.value = None;
-            reading.note = Some(why.to_string());
+            reading.note = Some(if hit { why } else { SERVER }.to_string());
         }
     }
     Ok(map)

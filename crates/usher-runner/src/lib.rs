@@ -15,10 +15,11 @@
 )]
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
+    path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -67,7 +68,7 @@ pub const ENV_ALLOWLIST: &[&str] = &[
 ];
 
 /// The one app server usher starts, only through [`AppServer`] and against a reduced copy.
-pub const APP_SERVER_ARGV: [&str; 2] = ["codex", "app-server"];
+pub const APP_SERVER_ARGV: [&str; 4] = ["codex", "app-server", "-c", "features.plugins=false"];
 
 /// Programs whose allowed invocation is the table entry and nothing more.
 const EXACT_PROGRAMS: &[&str] = &["brew"];
@@ -183,19 +184,69 @@ impl AppServer for ProcessRunner {
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::null());
-        // Its own group, so whatever it starts is stopped with it.
+        // The server reads config from its working directory, so it never gets the
+        // caller's: the HOME it is given, or the root directory when it is given none.
+        match env.iter().find(|(n, _)| *n == "HOME") {
+            Some((_, home)) if Path::new(home).is_dir() => command.current_dir(home),
+            Some(_) => return Err("the app server's HOME directory is missing".to_string()),
+            None => command.current_dir("/"),
+        };
+        // Its own group, stopped as a group. A helper that makes a group of its own,
+        // as codex's git helper does, is not reached by this.
         command.process_group(0);
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|e| format!("the app server could not start: {}", e.kind()))?;
-        let answers = converse(&mut child, requests, Instant::now() + deadline);
-        if let Ok(group) = i32::try_from(child.id()) {
+        let mut group = Group(child);
+        converse(&mut group.0, requests, Instant::now() + deadline)
+    }
+}
+
+/// A child that leads its own process group. Dropping it, on a panic too, kills the group
+/// and reaps the child.
+struct Group(Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Ok(group) = i32::try_from(self.0.id()) {
             // Fails only when the whole group has already exited.
             let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
         }
-        let _ = child.wait();
-        answers
+        let _ = self.0.wait();
     }
+}
+
+/// The longest answer line taken, and how many lines wait to be looked at. Together they
+/// bound what a server can make usher hold.
+const LINE_LIMIT: u64 = 16 * 1024 * 1024;
+const QUEUE: usize = 4;
+
+/// The server's lines, read on a thread of their own. `None` is a line over the limit.
+fn read_lines(output: impl Read + Send + 'static) -> mpsc::Receiver<Option<String>> {
+    let (send, lines) = mpsc::sync_channel(QUEUE);
+    thread::spawn(move || {
+        let mut output = BufReader::new(output);
+        loop {
+            let mut line = Vec::new();
+            match (&mut output)
+                .take(LINE_LIMIT + 1)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() as u64 > LINE_LIMIT => {
+                    let _ = send.send(None);
+                    break;
+                }
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&line).into_owned();
+                    if send.send(Some(line)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    lines
 }
 
 /// The handshake and then each request in turn, one JSON object per line. An error reply
@@ -207,25 +258,40 @@ fn converse(
 ) -> Result<Vec<Result<Value, String>>, String> {
     let mut input = child.stdin.take().ok_or("the app server has no input")?;
     let output = child.stdout.take().ok_or("the app server has no output")?;
-    let (send, lines) = mpsc::channel();
+    let lines = read_lines(output);
+    // Writes go through a thread too, so a server that stops reading cannot hold usher
+    // past the deadline. The thread ends when the server does.
+    let (write, writes) = mpsc::channel::<String>();
     thread::spawn(move || {
-        for line in BufReader::new(output).lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
+        for message in writes {
+            if writeln!(input, "{message}").is_err() {
                 break;
             }
         }
     });
-    let mut ask = |id: usize, method: &str, params: &Value| {
+    let ask = |id: usize, method: &str, params: &Value| {
         let mut message = json!({"id": id, "method": method});
         if !params.is_null() {
             message["params"] = params.clone();
         }
-        writeln!(input, "{message}").map_err(|_| "the app server closed its input".to_string())?;
+        let closed = |_| "the app server closed its input".to_string();
+        write.send(message.to_string()).map_err(closed)?;
+        let late = || format!("the app server did not answer {method} in time");
         loop {
+            // Checked on every pass: a server that keeps sending other lines never
+            // makes the wait itself time out.
             let left = end.saturating_duration_since(Instant::now());
-            let line = lines
-                .recv_timeout(left)
-                .map_err(|_| format!("the app server did not answer {method} in time"))?;
+            if left.is_zero() {
+                return Err(late());
+            }
+            let line = match lines.recv_timeout(left) {
+                Ok(Some(line)) => line,
+                Ok(None) => return Err(format!("the app server's answer to {method} is too long")),
+                Err(RecvTimeoutError::Timeout) => return Err(late()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(format!("the app server closed before it answered {method}"));
+                }
+            };
             let Ok(reply) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -234,7 +300,7 @@ fn converse(
             }
             if id == 1 {
                 // The notification that ends the handshake. A closed pipe shows on the next ask.
-                let _ = writeln!(input, "{}", json!({"method": "initialized"}));
+                let _ = write.send(json!({"method": "initialized"}).to_string());
             }
             if let Some(result) = reply.get("result") {
                 return Ok::<_, String>(Ok(result.clone()));
@@ -250,4 +316,40 @@ fn converse(
         answers.push(ask(index + 2, method, params)?);
     }
     Ok(answers)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_still_kills_the_child() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30").process_group(0);
+        let child = command.spawn().expect("sleep");
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
+        let panicked = std::panic::catch_unwind(move || {
+            let _group = Group(child);
+            panic!("in the exchange");
+        });
+        assert!(panicked.is_err());
+        assert!(
+            nix::sys::signal::kill(pid, None).is_err(),
+            "the child is gone"
+        );
+    }
+
+    #[test]
+    fn no_more_than_the_queue_waits() {
+        let many = "x\n".repeat(100);
+        let lines = read_lines(std::io::Cursor::new(many.into_bytes()));
+        thread::sleep(Duration::from_millis(200));
+        // The reader is blocked: what is queued, plus the one it is handing over.
+        let mut waiting = 0;
+        while lines.try_recv().is_ok() && waiting < QUEUE {
+            waiting += 1;
+        }
+        assert_eq!(waiting, QUEUE);
+        assert_eq!(lines.iter().count(), 100 - QUEUE - 1);
+    }
 }
