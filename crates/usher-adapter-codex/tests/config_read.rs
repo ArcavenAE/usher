@@ -21,6 +21,17 @@ fn knowledge() -> KnowledgeFile {
         ("fx-notify", "notify", false),
         ("fx-fallbacks", "project_doc_fallback_filenames", false),
         ("fx-instructions", "developer_instructions", true),
+        ("fx-approval", "approval_policy", false),
+        ("fx-workspace", "forced_chatgpt_workspace_id", false),
+        ("fx-login-shell", "allow_login_shell", false),
+        ("fx-threads", "agents.max_threads", false),
+        (
+            "fx-concurrent",
+            "agents.max_concurrent_threads_per_session",
+            false,
+        ),
+        ("fx-extensions", "extensions", false),
+        ("fx-token-hint", "extensions.token_hint", true),
     ];
     let mut text = String::from("schema_version = 6\nsequence = 30\n");
     for (id, key, sensitive) in keys {
@@ -40,6 +51,26 @@ settings_key = {{ key = "{key}", merge = "scalar", sensitive = {sensitive}, scop
         ));
     }
     KnowledgeFile::parse(&text).expect("the fixture knowledge parses")
+}
+
+/// The reply's effective `config` for these layer tables, highest first: tables merge and
+/// any other value is replaced by the higher layer's.
+fn effective(highest_first: &[&Value]) -> Value {
+    fn merge(into: &mut Value, over: &Value) {
+        match (into, over) {
+            (Value::Object(into), Value::Object(over)) => {
+                for (key, value) in over {
+                    merge(into.entry(key.clone()).or_insert(Value::Null), value);
+                }
+            }
+            (into, over) => *into = over.clone(),
+        }
+    }
+    let mut config = json!({});
+    for layer in highest_first.iter().rev() {
+        merge(&mut config, layer);
+    }
+    config
 }
 
 /// A scratch directory with a user config path and a project `.codex` folder holding `text`.
@@ -117,7 +148,7 @@ impl Fixture {
             })
             .collect();
         json!({
-            "config": {},
+            "config": effective(&[&project, &user]),
             "origins": origins,
             "layers": [
                 {"name": self.project(), "version": "sha256:0", "config": project},
@@ -134,6 +165,8 @@ fn read(reply: &Value) -> SettingsMap {
 
 /// A reply made of the given layers, highest first, with these origins.
 fn layered(layers: &[(&Value, Value)], origins: &[(&str, &Value)]) -> Value {
+    let tables: Vec<&Value> = layers.iter().map(|(_, config)| config).collect();
+    let config = effective(&tables);
     let layers: Vec<Value> = layers
         .iter()
         .map(|(name, config)| json!({"name": name, "version": "sha256:0", "config": config}))
@@ -147,7 +180,7 @@ fn layered(layers: &[(&Value, Value)], origins: &[(&str, &Value)]) -> Value {
             )
         })
         .collect();
-    json!({"config": {}, "origins": origins, "layers": layers})
+    json!({"config": config, "origins": origins, "layers": layers})
 }
 
 /// Each reading of `key` as its layer, status and value, in map order.
@@ -220,6 +253,7 @@ fn a_disabled_layer_is_skipped_with_the_reason_codex_gives() {
         &[("model_verbosity", fx.user())],
     );
     reply["layers"][0]["disabledReason"] = json!("proj is marked as untrusted");
+    reply["config"] = json!({"model_verbosity": "high"});
     let map = read(&reply);
     assert_eq!(map.skipped_layers.len(), 1, "the disabled layer is named");
     assert_eq!(map.skipped_layers[0].layer, "project");
@@ -235,7 +269,7 @@ fn a_disabled_layer_is_skipped_with_the_reason_codex_gives() {
 }
 
 #[test]
-fn a_project_key_codex_leaves_out_is_declared_and_ignored() {
+fn a_project_key_codex_leaves_out_is_declared_and_not_reported() {
     let fx = Fixture::new("model_verbosity = \"low\"\nnotify = [\"marker-program\"]\n");
     let map = read(&trusted(&fx));
     let notify = readings(&map, "notify");
@@ -250,8 +284,8 @@ fn a_project_key_codex_leaves_out_is_declared_and_ignored() {
         notify[0]
             .note
             .as_deref()
-            .is_some_and(|n| n.contains("ignored")),
-        "the note says codex ignored the declared key"
+            .is_some_and(|n| n.contains("did not report")),
+        "the note says codex did not report the key for this layer"
     );
     assert_eq!(
         readings(&map, "model_verbosity")[0].status,
@@ -323,7 +357,7 @@ fn a_managed_preference_layer_is_named_by_its_domain_and_key() {
     let fx = Fixture::new("");
     let name = json!({"type": "mdm", "domain": "com.example.codex", "key": "config"});
     let map = read(&json!({
-        "config": {},
+        "config": {"model": "managed-model"},
         "origins": {"model": {"name": name, "version": "sha256:0"}},
         "layers": [{"name": name, "version": "sha256:0", "config": {"model": "managed-model"}}],
     }));
@@ -389,11 +423,13 @@ fn a_project_folder_without_a_config_file_is_not_a_failed_read() {
 #[test]
 fn the_origin_decides_when_a_higher_layer_also_holds_the_key() {
     let fx = Fixture::new("model = \"project-model\"\n");
-    let map = read(&fx.reply(
+    let mut reply = fx.reply(
         json!({"model": "project-model"}),
         json!({"model": "user-model"}),
         &[("model", fx.user())],
-    ));
+    );
+    reply["config"] = json!({"model": "user-model"});
+    let map = read(&reply);
     assert_eq!(
         rows(&map, "model"),
         vec![
@@ -595,4 +631,361 @@ fn a_layer_with_no_name_refuses_the_reply() {
         refused(&reply),
         "a nameless layer is neither dropped nor guessed"
     );
+}
+
+/// The one reading of `key` from `layer`.
+fn one<'a>(map: &'a SettingsMap, key: &str, layer: &str) -> &'a SettingReading {
+    let found: Vec<_> = readings(map, key)
+        .into_iter()
+        .filter(|r| r.layer == layer)
+        .collect();
+    assert_eq!(found.len(), 1, "one {layer} reading of {key}");
+    found[0]
+}
+
+fn not_decided(map: &SettingsMap, key: &str, layer: &str, why: &str) {
+    let reading = one(map, key, layer);
+    assert_eq!(reading.status, ReadingStatus::NotDecided, "{why}");
+    assert_eq!(
+        reading.value, None,
+        "no value when it is not decided: {why}"
+    );
+    assert!(reading.note.is_some(), "the note says why: {why}");
+}
+
+#[test]
+fn a_credential_key_inside_a_listed_list_does_not_reach_the_map() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(
+        json!({}),
+        json!({"extensions": [{"oauthAccount": {"token": "fixture-credential-marker"}}]}),
+        &[("extensions.0.oauthAccount.token", fx.user())],
+    ));
+    assert_eq!(readings(&map, "extensions").len(), 1, "the key is named");
+    assert!(
+        !format!("{map:?}").contains("fixture-credential-marker"),
+        "a credential inside a listed list is not kept"
+    );
+}
+
+#[test]
+fn a_sensitive_key_inside_a_listed_list_does_not_reach_the_map() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(
+        json!({}),
+        json!({"extensions": [[{"token_hint": "fixture-sensitive-marker"}]]}),
+        &[("extensions.0.0.token_hint", fx.user())],
+    ));
+    assert_eq!(readings(&map, "extensions").len(), 1, "the key is named");
+    assert!(
+        !format!("{map:?}").contains("fixture-sensitive-marker"),
+        "a sensitive value inside a listed list is not kept"
+    );
+}
+
+/// A system layer holding a string and a user layer holding `list` at the same key, with
+/// the origins codex sends: the string's own origin stays behind.
+fn string_replaced_by(fx: &Fixture, list: Value) -> SettingsMap {
+    let (system, user) = (fx.system(), fx.user());
+    let elements = list.as_array().map_or(0, Vec::len);
+    let mut reply = layered(
+        &[
+            (&user, json!({"forced_chatgpt_workspace_id": list})),
+            (&system, json!({"forced_chatgpt_workspace_id": "lower"})),
+        ],
+        &[("forced_chatgpt_workspace_id", &system)],
+    );
+    if elements > 0 {
+        reply["origins"]["forced_chatgpt_workspace_id.0"] =
+            json!({"name": user, "version": "sha256:0"});
+    }
+    read(&reply)
+}
+
+#[test]
+fn a_higher_list_beats_a_lower_string_despite_its_leftover_origin() {
+    let fx = Fixture::new("");
+    let map = string_replaced_by(&fx, json!(["higher"]));
+    assert_eq!(
+        rows(&map, "forced_chatgpt_workspace_id"),
+        vec![
+            row("user", ReadingStatus::InEffect, Some(json!(["higher"]))),
+            row("system", ReadingStatus::Shadowed, Some(json!("lower"))),
+        ],
+        "the list replaced the string"
+    );
+}
+
+#[test]
+fn a_higher_empty_list_beats_a_lower_string_despite_its_origin() {
+    let fx = Fixture::new("");
+    let map = string_replaced_by(&fx, json!([]));
+    assert_eq!(
+        rows(&map, "forced_chatgpt_workspace_id"),
+        vec![
+            row("user", ReadingStatus::InEffect, Some(json!([]))),
+            row("system", ReadingStatus::Shadowed, Some(json!("lower"))),
+        ],
+        "the empty list replaced the string"
+    );
+}
+
+#[test]
+fn a_higher_table_beats_a_lower_string_despite_its_leftover_origin() {
+    let fx = Fixture::new("");
+    let (project, user) = (fx.project(), fx.user());
+    let map = read(&layered(
+        &[
+            (
+                &project,
+                json!({"approval_policy": {"granular": {"rules": true}}}),
+            ),
+            (&user, json!({"approval_policy": "on-request"})),
+        ],
+        &[
+            ("approval_policy", &user),
+            ("approval_policy.granular.rules", &project),
+        ],
+    ));
+    assert_eq!(
+        rows(&map, "approval_policy"),
+        vec![
+            row("project", ReadingStatus::NotDecided, None),
+            row("user", ReadingStatus::Shadowed, Some(json!("on-request"))),
+        ],
+        "the string is not in effect under a higher table"
+    );
+}
+
+// A managed requirement changes the effective value and removes the key's origin.
+#[test]
+fn a_single_value_that_a_requirement_changed_is_not_decided() {
+    let fx = Fixture::new("");
+    let mut reply = fx.reply(json!({}), json!({"allow_login_shell": true}), &[]);
+    reply["config"] = json!({"allow_login_shell": false});
+    let map = read(&reply);
+    not_decided(
+        &map,
+        "allow_login_shell",
+        "user",
+        "codex uses another value",
+    );
+}
+
+#[test]
+fn a_single_value_with_no_origin_is_not_decided_even_when_config_agrees() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(json!({}), json!({"allow_login_shell": true}), &[]));
+    not_decided(&map, "allow_login_shell", "user", "codex names no layer");
+}
+
+#[test]
+fn an_effective_value_that_differs_from_the_winner_is_not_decided() {
+    let fx = Fixture::new("");
+    let mut reply = fx.reply(
+        json!({}),
+        json!({"model": "scratch-model", "notify": ["a"]}),
+        &[("model", fx.user()), ("notify.0", fx.user())],
+    );
+    reply["config"] = json!({"model": "other-model", "notify": ["b"]});
+    let map = read(&reply);
+    not_decided(&map, "model", "user", "the string differs");
+    not_decided(&map, "notify", "user", "the list differs");
+}
+
+#[test]
+fn a_key_the_effective_config_does_not_hold_is_not_decided() {
+    let fx = Fixture::new("");
+    let mut reply = fx.reply(
+        json!({}),
+        json!({"model": "scratch-model"}),
+        &[("model", fx.user())],
+    );
+    reply["config"] = json!({});
+    let map = read(&reply);
+    not_decided(&map, "model", "user", "codex reports no value for it");
+}
+
+#[test]
+fn a_sensitive_value_does_not_leak_through_the_comparison() {
+    let fx = Fixture::new("");
+    let mut reply = fx.reply(
+        json!({}),
+        json!({"developer_instructions": "layer-marker"}),
+        &[("developer_instructions", fx.user())],
+    );
+    reply["config"] = json!({"developer_instructions": "effective-marker"});
+    let map = read(&reply);
+    not_decided(&map, "developer_instructions", "user", "the values differ");
+    let shown = format!("{map:?}");
+    assert!(!shown.contains("layer-marker"), "not the layer's value");
+    assert!(!shown.contains("effective-marker"), "not the effective one");
+}
+
+#[test]
+fn an_origin_naming_a_layer_without_the_key_is_not_decided() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(
+        json!({}),
+        json!({"model": "scratch-model"}),
+        &[("model", fx.system())],
+    ));
+    not_decided(&map, "model", "user", "codex names another layer");
+}
+
+// codex keeps each layer's own spelling and names origins by the newer one.
+#[test]
+fn two_spellings_of_one_setting_are_not_both_in_effect() {
+    let fx = Fixture::new("[agents]\nmax_threads = 2\n");
+    let mut reply = fx.reply(
+        json!({"agents": {"max_threads": 2}}),
+        json!({"agents": {"max_concurrent_threads_per_session": 4}}),
+        &[("agents.max_concurrent_threads_per_session", fx.project())],
+    );
+    reply["config"] = json!({"agents": {"max_concurrent_threads_per_session": 2}});
+    let map = read(&reply);
+    not_decided(
+        &map,
+        "agents.max_concurrent_threads_per_session",
+        "user",
+        "codex uses the project's value under the other spelling",
+    );
+    assert_ne!(
+        one(&map, "agents.max_threads", "project").status,
+        ReadingStatus::Shadowed,
+        "the value codex uses is not called shadowed"
+    );
+}
+
+/// The `model` row and recorded version of a user reply read with `version`.
+fn model_read_with(version: &str) -> (Option<String>, SettingReading) {
+    let fx = Fixture::new("");
+    let reply = fx.reply(
+        json!({}),
+        json!({"model": "scratch-model"}),
+        &[("model", fx.user())],
+    );
+    let map = map_config_read(&knowledge(), version, &reply).expect("the reply is read");
+    let model = one(&map, "model", "user").clone();
+    (map.harness_version, model)
+}
+
+#[test]
+fn a_version_that_does_not_parse_is_said_in_the_note() {
+    for text in ["codex-cli 0.160.1", "not-a-version"] {
+        let (version, model) = model_read_with(text);
+        assert_eq!(version, None, "`{text}` is not a known version");
+        assert_eq!(model.value, None);
+        assert!(
+            model.note.as_deref().is_some_and(|n| n.contains("version")),
+            "the note for `{text}` names the version, got {:?}",
+            model.note
+        );
+    }
+}
+
+#[test]
+fn a_version_no_knowledge_covers_is_said_in_the_note() {
+    let (version, model) = model_read_with("1.0.0");
+    assert_eq!(version.as_deref(), Some("1.0.0"));
+    assert_eq!(model.value, None);
+    assert!(
+        model.note.as_deref().is_some_and(|n| n.contains("version")),
+        "the note names the version, got {:?}",
+        model.note
+    );
+}
+
+// Hook trust records are keyed by the hook's source path.
+#[test]
+fn a_hook_trust_record_leaves_no_path_and_no_hash_in_the_map() {
+    let record = "[hooks.state.\"/work/fixture-project-hook:stop:0:0\"]\ntrusted_hash = \"sha256:fixture\"\n";
+    let fx = Fixture::new(record);
+    let map = read(&fx.reply(
+        json!({}),
+        json!({
+            "model": "scratch-model",
+            "hooks": {"state": {"/work/fixture-user-hook:stop:0:0": {"trusted_hash": "sha256:fixture"}}},
+        }),
+        &[("model", fx.user())],
+    ));
+    assert_eq!(readings(&map, "model").len(), 1, "the rest is read");
+    let shown = format!("{map:?}");
+    assert!(!shown.contains("fixture-user-hook"), "no layer record");
+    assert!(!shown.contains("fixture-project-hook"), "no file record");
+    assert!(!shown.contains("trusted_hash"), "no record field");
+}
+
+#[test]
+fn a_credential_key_is_named_and_not_opened() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(
+        json!({}),
+        json!({"oauthAccount": {"token": "fixture-credential-marker"}}),
+        &[("oauthAccount.token", fx.user())],
+    ));
+    assert_eq!(
+        rows(&map, "oauthAccount"),
+        vec![row("user", ReadingStatus::ValueNotRead, None)],
+    );
+    assert!(!format!("{map:?}").contains("fixture-credential-marker"));
+}
+
+/// Why the project file was not read, if it was not.
+fn not_read(map: &SettingsMap, file: &Path) -> Option<String> {
+    map.not_observed.iter().find_map(|n| match n {
+        NotObserved::FileNotRead { path, reason, .. } if path == file => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_project_file_is_not_followed() {
+    let fx = Fixture::without_project_config();
+    let outside = fx.scratch.root().join("outside.toml");
+    fs::write(&outside, "outside_marker = 1\n").expect("the outside file");
+    std::os::unix::fs::symlink(&outside, fx.project_file()).expect("the link");
+    let map = read(&trusted(&fx));
+    assert!(not_read(&map, &fx.project_file()).is_some());
+    assert!(!format!("{map:?}").contains("outside_marker"));
+}
+
+#[cfg(unix)]
+#[test]
+#[allow(
+    clippy::disallowed_types,
+    reason = "the test makes a fifo with mkfifo and never runs a usher command"
+)]
+fn a_pipe_in_place_of_the_project_file_is_not_opened() {
+    let fx = Fixture::without_project_config();
+    let made = std::process::Command::new("mkfifo")
+        .arg(fx.project_file())
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "the pipe is made");
+    let map = read(&trusted(&fx));
+    assert!(not_read(&map, &fx.project_file()).is_some());
+}
+
+#[test]
+fn a_project_file_over_the_limit_is_not_read() {
+    let mut text = String::from("large_marker = 1\n");
+    text.push_str(&"#".repeat(1024 * 1024));
+    let fx = Fixture::new(&text);
+    let map = read(&trusted(&fx));
+    assert!(not_read(&map, &fx.project_file()).is_some());
+    assert!(!format!("{map:?}").contains("large_marker"));
+}
+
+#[test]
+fn a_project_layer_without_an_absolute_folder_refuses_the_reply() {
+    for name in [
+        json!({"type": "project"}),
+        json!({"type": "project", "dotCodexFolder": ""}),
+        json!({"type": "project", "dotCodexFolder": "proj/.codex"}),
+    ] {
+        let reply = layered(&[(&name, json!({}))], &[]);
+        assert!(refused(&reply), "{name} names no place to read");
+    }
 }
