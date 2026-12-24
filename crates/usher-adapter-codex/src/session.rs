@@ -49,9 +49,9 @@ const STAND_IN_URL: &str = "https://withheld.invalid/";
 /// A config file rebuilt from the allowlisted keys.
 #[derive(Debug)]
 pub struct ReducedConfig {
-    /// The root markers codex will use: the file's, or codex's default. `None` when the
-    /// file's hold one usher cannot carry.
-    markers: Option<Vec<Marker>>,
+    /// The root markers codex will use: the file's, or codex's default. The error is the
+    /// marker usher cannot carry.
+    markers: Result<Vec<Marker>, String>,
     /// The file to give codex.
     pub text: String,
     /// The keys whose values codex was not given.
@@ -87,24 +87,6 @@ enum Keep {
     Descend,
 }
 
-/// `path` as codex joins and normalizes it: by its text alone, with `.` dropped and `..`
-/// taking away the part before it. `None` when a `..` has no part to take away.
-fn normalized(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() && !out.has_root() {
-                    return None;
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    Some(out)
-}
-
 /// One root marker, as codex reads it.
 #[derive(Debug, Clone)]
 struct Marker {
@@ -113,41 +95,51 @@ struct Marker {
     needs_head: bool,
 }
 
+/// A marker that is plain names joined by `/`, which codex and usher read the same way.
+/// Any other spelling goes through codex's own path rules, which usher does not copy.
 fn marker(written: &str) -> Option<Marker> {
     // codex expands a leading `~` to a home directory.
-    if written == "~" || written.starts_with("~/") {
+    if written.starts_with('~') {
         return None;
     }
-    let path = normalized(Path::new(written))?;
-    let first = path.components().next()?;
-    if !matches!(first, Component::Normal(_)) {
-        return None;
-    }
+    let parts: Option<Vec<&str>> = Path::new(written)
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    let parts = parts?;
     // The names usher uses in its private directory, in any case: the disk may not tell.
-    let first = first.as_os_str().to_str()?;
+    let first = parts.first()?;
     let ours = ["codex-home", "home", "tmp", ".codex"];
-    if ours.iter().any(|name| first.eq_ignore_ascii_case(name)) {
+    if parts.join("/") != written || ours.iter().any(|name| first.eq_ignore_ascii_case(name)) {
         return None;
     }
     Some(Marker {
         needs_head: written == ".git",
-        path,
+        path: PathBuf::from(written),
     })
 }
 
-/// The root markers of a `project_root_markers` value, when usher can carry every one:
-/// read it as codex does, and make it inside its private directory.
-fn root_markers(item: &Item) -> Option<Vec<Marker>> {
-    item.as_array()?
+/// The root markers of a `project_root_markers` value, when usher can carry every one.
+/// The error is the first it cannot.
+fn root_markers(item: &Item) -> Result<Vec<Marker>, String> {
+    let other = || "a value that is not a list of names".to_string();
+    item.as_array()
+        .ok_or_else(other)?
         .iter()
-        .map(|entry| marker(entry.as_str()?))
+        .map(|entry| {
+            let written = entry.as_str().ok_or_else(other)?;
+            marker(written).ok_or_else(|| format!("`{written}`"))
+        })
         .collect()
 }
 
 /// Whether codex, mapping `directory`, would read the real codex home as a project layer.
 /// It reads `.codex` in each directory from the given one up to the first that holds a
 /// root marker, or in the given one alone when none does.
-fn reaches_home(directory: &Path, markers: &[Marker], codex_home: &Path) -> bool {
+fn reaches_home(directory: &Path, written: &Path, markers: &[Marker], codex_home: &Path) -> bool {
     let resolved_home = fs::canonicalize(codex_home).ok();
     let is_home = |folder: PathBuf| {
         folder.is_dir() && (folder == codex_home || fs::canonicalize(&folder).ok() == resolved_home)
@@ -166,9 +158,9 @@ fn reaches_home(directory: &Path, markers: &[Marker], codex_home: &Path) -> bool
             .take(found + 1)
             .any(|folder| is_home(folder.join(".codex")))
     };
-    // codex walks the normalized text. The resolved path is checked as well, which is
+    // codex is given the resolved path. The path as written is walked as well, which is
     // stricter than codex on purpose: it can refuse where codex would not get there.
-    walk(directory) || fs::canonicalize(directory).is_ok_and(|resolved| walk(&resolved))
+    walk(directory) || walk(written)
 }
 
 /// The allowlist. A key not named here is left out, so a key codex adds later is too.
@@ -214,7 +206,7 @@ fn keep(path: &[String], item: &Item) -> Keep {
             | "check_for_update_on_startup",
         ] => kept(flag),
         ["project_doc_fallback_filenames"] => kept(names),
-        ["project_root_markers"] => kept(root_markers(item).is_some()),
+        ["project_root_markers"] => kept(root_markers(item).is_ok()),
         ["projects" | "features" | "agents" | "mcp_servers" | "model_providers"] => Keep::Descend,
         ["projects", _] => Keep::Descend,
         ["features" | "agents", ..] if table => Keep::Descend,
@@ -302,7 +294,10 @@ pub fn reduce_config(text: &str) -> Result<ReducedConfig, UsherError> {
     *copy.as_table_mut() = table;
     let markers = match source.get("project_root_markers") {
         Some(item) => root_markers(item),
-        None => marker(".git").map(|git| vec![git]),
+        None => Ok(vec![Marker {
+            path: PathBuf::from(".git"),
+            needs_head: true,
+        }]),
     };
     Ok(ReducedConfig {
         markers,
@@ -428,15 +423,27 @@ pub fn map_codex(
             "name the directory by its absolute path",
         ));
     }
-    // codex normalizes the text of a path, so the check and the request get that form.
-    let directory = normalized(read.directory).unwrap_or_else(|| read.directory.to_path_buf());
-    let Some(markers) = &reduced.markers else {
+    // One resolved path, for the check and for every request. One that cannot be sent as
+    // text would be sent with replacement characters, and could name another directory.
+    let resolved = fs::canonicalize(read.directory)
+        .ok()
+        .filter(|path| path.to_str().is_some());
+    let Some(directory) = resolved else {
         return Ok(not_run(
             read.harness_version,
-            "your project_root_markers holds a marker usher cannot carry",
+            "the directory cannot be resolved to a path codex can be given",
         ));
     };
-    if reaches_home(&directory, markers, read.codex_home) {
+    let markers = match &reduced.markers {
+        Ok(markers) => markers,
+        Err(marker) => {
+            return Ok(not_run(
+                read.harness_version,
+                &format!("your project_root_markers holds {marker}, which usher cannot carry"),
+            ));
+        }
+    };
+    if reaches_home(&directory, read.directory, markers, read.codex_home) {
         return Ok(not_run(
             read.harness_version,
             "from this directory codex would read the real codex home as a project layer",
@@ -528,7 +535,15 @@ pub fn map_codex(
     }
     match skills {
         Ok(skills) => {
-            map.loaded_skills = project_skills(&skills, repo.unwrap_or(read.directory));
+            // codex reports paths under the resolved directory it was asked about. The path
+            // as given is matched too.
+            let given = repo.unwrap_or(&directory);
+            map.loaded_skills = project_skills(&skills, given);
+            if let Ok(resolved) = fs::canonicalize(given)
+                && resolved != given
+            {
+                map.loaded_skills.extend(project_skills(&skills, &resolved));
+            }
             if reports_errors(&skills) {
                 map.not_observed.push(NotObserved::SkillsNotRead(
                     "skills/list reported errors, so the list may be short".to_string(),
