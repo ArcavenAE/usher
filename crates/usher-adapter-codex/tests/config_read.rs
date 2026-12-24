@@ -801,9 +801,11 @@ fn a_key_the_effective_config_does_not_hold_is_not_decided() {
         json!({"model": "scratch-model"}),
         &[("model", fx.user())],
     );
-    reply["config"] = json!({});
-    let map = read(&reply);
-    not_decided(&map, "model", "user", "codex reports no value for it");
+    for config in [json!({}), json!({"model": null})] {
+        reply["config"] = config;
+        let map = read(&reply);
+        not_decided(&map, "model", "user", "codex reports no value for it");
+    }
 }
 
 #[test]
@@ -899,13 +901,13 @@ fn a_version_no_knowledge_covers_is_said_in_the_note() {
 // Hook trust records are keyed by the hook's source path.
 #[test]
 fn a_hook_trust_record_leaves_no_path_and_no_hash_in_the_map() {
-    let record = "[hooks.state.\"/work/fixture-project-hook:stop:0:0\"]\ntrusted_hash = \"sha256:fixture\"\n";
+    let record = "[[hooks.Stop]]\nmatcher = \"fixture\"\n\n[hooks.state.\"/work/fixture-project-hook:stop:0:0\"]\ntrusted_hash = \"sha256:fixture\"\n";
     let fx = Fixture::new(record);
     let map = read(&fx.reply(
         json!({}),
         json!({
             "model": "scratch-model",
-            "hooks": {"state": {"/work/fixture-user-hook:stop:0:0": {"trusted_hash": "sha256:fixture"}}},
+            "hooks": {"Stop": [{"matcher": "fixture"}], "state": {"/work/fixture-user-hook:stop:0:0": {"trusted_hash": "sha256:fixture"}}},
         }),
         &[("model", fx.user())],
     ));
@@ -914,6 +916,9 @@ fn a_hook_trust_record_leaves_no_path_and_no_hash_in_the_map() {
     assert!(!shown.contains("fixture-user-hook"), "no layer record");
     assert!(!shown.contains("fixture-project-hook"), "no file record");
     assert!(!shown.contains("trusted_hash"), "no record field");
+    for layer in ["project", "user"] {
+        one(&map, "hooks.Stop", layer);
+    }
 }
 
 #[test]
@@ -988,4 +993,80 @@ fn a_project_layer_without_an_absolute_folder_refuses_the_reply() {
         let reply = layered(&[(&name, json!({}))], &[]);
         assert!(refused(&reply), "{name} names no place to read");
     }
+}
+
+#[test]
+fn a_nested_listed_key_codex_uses_is_in_effect() {
+    let fx = Fixture::new("");
+    let map = read(&fx.reply(
+        json!({}),
+        json!({"agents": {"max_concurrent_threads_per_session": 4}}),
+        &[("agents.max_concurrent_threads_per_session", fx.user())],
+    ));
+    assert_eq!(
+        rows(&map, "agents.max_concurrent_threads_per_session"),
+        vec![row("user", ReadingStatus::InEffect, Some(json!(4)))],
+    );
+}
+
+// codex keeps the table in the disabled layer and names the user layer as the origin.
+#[test]
+fn a_table_in_a_disabled_layer_does_not_replace_the_user_string() {
+    let fx = Fixture::new("");
+    let mut reply = fx.reply(
+        json!({"approval_policy": {"granular": {"rules": true}}}),
+        json!({"approval_policy": "on-request"}),
+        &[("approval_policy", fx.user())],
+    );
+    reply["layers"][0]["disabledReason"] = json!("proj is marked as untrusted");
+    reply["config"] = json!({"approval_policy": "on-request"});
+    let map = read(&reply);
+    assert_eq!(
+        rows(&map, "approval_policy"),
+        vec![
+            row("project", ReadingStatus::Unread, None),
+            row("user", ReadingStatus::InEffect, Some(json!("on-request"))),
+        ],
+        "a disabled layer replaces nothing"
+    );
+}
+
+/// The map of a clean project `extensions` list over a user list holding `lower`.
+fn clean_list_over(lower: Value) -> SettingsMap {
+    let fx = Fixture::new("");
+    read(&fx.reply(
+        json!({"extensions": ["clean"]}),
+        json!({"extensions": lower}),
+        &[("extensions.0", fx.project())],
+    ))
+}
+
+#[test]
+fn a_credential_key_inside_a_shadowed_list_does_not_reach_the_map() {
+    let map = clean_list_over(json!([{"oauthAccount": {"token": "fixture-credential-marker"}}]));
+    assert_eq!(readings(&map, "extensions").len(), 2, "both layers named");
+    assert!(
+        !format!("{map:?}").contains("fixture-credential-marker"),
+        "a credential inside a shadowed list is not kept"
+    );
+}
+
+#[test]
+fn a_sensitive_key_inside_a_shadowed_list_does_not_reach_the_map() {
+    let map = clean_list_over(json!([[{"token_hint": "fixture-sensitive-marker"}]]));
+    assert_eq!(readings(&map, "extensions").len(), 2, "both layers named");
+    assert!(
+        !format!("{map:?}").contains("fixture-sensitive-marker"),
+        "a sensitive value inside a shadowed list is not kept"
+    );
+}
+
+#[test]
+fn an_unparsed_version_and_an_uncovered_one_have_different_notes() {
+    let (_, unparsed) = model_read_with("not-a-version");
+    let (_, uncovered) = model_read_with("1.0.0");
+    assert_ne!(
+        unparsed.note, uncovered.note,
+        "a reader is told which of the two it is"
+    );
 }
