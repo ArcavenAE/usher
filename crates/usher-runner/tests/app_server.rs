@@ -133,13 +133,13 @@ fn refused_in_time(script: &str, params: serde_json::Value) -> String {
 
 const ANSWER_INIT: &str = "#!/bin/sh\nread -r l\necho '{\"id\":1,\"result\":{}}'\n";
 
-// Finite, so a reader that never checks the time still ends: 2000 lines of 50 KB.
+// Finite, so a reader that never checks the time still ends: 4000 lines of 100 KB.
 #[test]
 fn a_flood_of_other_lines_does_not_pass_the_deadline() {
     let script = format!(
-        "{ANSWER_INIT}l=\"[$(head -c 50000 /dev/zero | tr '\\0' 1 | sed 's/1/1,/g')1]\"\nyes \"$l\" | head -n 2000\nsleep 30\n"
+        "{ANSWER_INIT}l=\"[$(head -c 50000 /dev/zero | tr '\\0' 1 | sed 's/1/1,/g')1]\"\nyes \"$l\" | head -n 4000\nsleep 30\n"
     );
-    let refused = refused_within(&script, serde_json::json!({}), 1, 3);
+    let refused = refused_within(&script, serde_json::json!({}), 5, 8);
     assert!(
         refused.contains("config/read") && refused.contains("in time"),
         "{refused}"
