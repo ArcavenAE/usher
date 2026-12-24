@@ -262,6 +262,7 @@ ls -A "$TMPDIR" > "$top/seen/tmp-listing"
 cp "$CODEX_HOME/config.toml" "$top/seen/config.toml"
 answer() { sed "s#__HOME__#$CODEX_HOME#g" "$top/reply$1"; }
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$top/seen/asked"
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
     *'"method":"config/read"'*) answer 2 ;;
@@ -1260,9 +1261,10 @@ fn walk_with(marker: &str, made: &str) -> (bool, String) {
     (!rig.seen("args").is_empty(), why.unwrap_or_default())
 }
 
-// codex joins a marker to each directory and normalizes the result by its text alone.
+// A marker spelled any other way than its plain names joined by `/` is read by codex's own
+// path rules, which usher does not copy. Each of these would otherwise reach the real home.
 #[test]
-fn a_marker_is_read_as_codex_normalizes_it() {
+fn a_marker_that_is_not_plain_stops_the_run() {
     for (marker, made) in [
         ("root.flag/", "root.flag"),
         ("root.flag/.", "root.flag"),
@@ -1270,14 +1272,62 @@ fn a_marker_is_read_as_codex_normalizes_it() {
         ("absent/../root.flag", "root.flag"),
         ("meta//root.flag", "meta/root.flag"),
         ("meta/./root.flag", "meta/root.flag"),
-        // Only the exact name `.git` asks for a HEAD.
+        ("~/a", "root.flag"),
         ("./.git", ".git/"),
         (".git/", ".git/"),
     ] {
         let (started, why) = walk_with(marker, made);
-        assert!(!started, "{marker}: codex would walk to the real home");
-        assert!(why.contains("codex home"), "{marker}: {why}");
+        assert!(!started, "{marker}: codex was started");
+        assert!(
+            why.contains(&format!("`{marker}`")),
+            "{marker} is named: {why}"
+        );
     }
+}
+
+#[test]
+fn a_directory_that_cannot_be_resolved_stops_the_run() {
+    let rig = Rig::new("");
+    let map = map_as_written(&rig, "real", &rig.path("absent")).expect("a map");
+    assert_eq!(rig.seen("args"), "", "codex was not started");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::CodexNotRun(why) if why.contains("resolved")))
+    );
+}
+
+// It would be sent with replacement characters, which can name another directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_that_is_not_utf_8_stops_the_run() {
+    use std::os::unix::ffi::OsStrExt;
+    let rig = Rig::new("");
+    let directory = rig
+        .path("work")
+        .join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    fs::create_dir_all(&directory).expect("dir");
+    let map = map_as_written(&rig, "real", &directory).expect("a map");
+    assert_eq!(rig.seen("args"), "", "codex was not started");
+    assert!(
+        map.not_observed
+            .iter()
+            .any(|n| matches!(n, NotObserved::CodexNotRun(_)))
+    );
+}
+
+// The request and the walk use one resolved path.
+#[test]
+fn codex_is_asked_about_the_resolved_directory() {
+    let rig = Rig::new("");
+    std::os::unix::fs::symlink(rig.path("repo"), rig.path("to-repo")).expect("link");
+    map_as_written(&rig, "real", &rig.path("to-repo")).expect("a map");
+    let asked = rig.seen("asked");
+    let real = fs::canonicalize(rig.path("repo")).expect("repo");
+    assert!(
+        asked.contains(&format!("\"cwd\":\"{}\"", real.display())),
+        "{asked}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1291,6 +1341,8 @@ fn a_marker_that_differs_in_case_is_found_as_codex_finds_it() {
 #[test]
 fn codex_is_not_started_for_a_marker_usher_cannot_carry() {
     for marker in [
+        "a//b",
+        "x/.",
         "",
         ".",
         "absent/..",
