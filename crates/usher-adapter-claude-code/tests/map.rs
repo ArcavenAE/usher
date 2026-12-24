@@ -1928,3 +1928,50 @@ fn two_broken_layers_are_each_named_in_stack_order_with_the_also_set_note_first(
         Some("own merge rule; local file could not be read; project file could not be read")
     );
 }
+
+/// The trust state of the rig's repository when the global state file holds `record`.
+fn trust_of(record: Option<&str>) -> (Option<usher_core::TrustState>, String) {
+    let rig = Rig::new();
+    if let Some(record) = record {
+        let root = rig.repo.display().to_string();
+        rig.write(
+            &rig.home().join(".claude.json"),
+            &record.replace("__ROOT__", &root),
+        );
+    }
+    let map = rig.seed_map(&[]);
+    let shown = format!("{map:?}");
+    (map.trust.map(|trust| trust.state), shown)
+}
+
+#[test]
+fn claude_trust_reads_the_trust_key_and_nothing_else() {
+    use usher_core::TrustState;
+    let (state, shown) = trust_of(Some(
+        r#"{"oauthAccount":{"token":"fixture-account-marker"},"projects":{"__ROOT__":{"hasTrustDialogAccepted":true,"history":["fixture-history-marker"]}}}"#,
+    ));
+    assert_eq!(state, Some(TrustState::Trusted));
+    assert!(!shown.contains("fixture-account-marker"));
+    assert!(!shown.contains("fixture-history-marker"));
+    let (state, _) = trust_of(Some(
+        r#"{"projects":{"__ROOT__":{"hasTrustDialogAccepted":false}}}"#,
+    ));
+    assert_eq!(state, Some(TrustState::NotTrusted));
+}
+
+#[test]
+fn a_root_with_no_trust_record_is_not_called_trusted() {
+    use usher_core::TrustState;
+    for record in [r#"{"projects":{}}"#, r#"{"projects":{"__ROOT__":{}}}"#] {
+        assert_eq!(trust_of(Some(record)).0, Some(TrustState::NotRecorded));
+    }
+}
+
+#[test]
+fn a_state_file_that_cannot_be_read_leaves_trust_not_checked() {
+    use usher_core::TrustState;
+    let (state, shown) = trust_of(Some("{\"fixture-broken-marker\": oops"));
+    assert_eq!(state, Some(TrustState::NotChecked));
+    assert!(!shown.contains("fixture-broken-marker"));
+    assert_eq!(trust_of(None).0, Some(TrustState::NotChecked));
+}

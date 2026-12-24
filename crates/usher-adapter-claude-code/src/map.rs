@@ -218,6 +218,8 @@ pub(crate) fn map_settings(
         readings: rows.into_iter().map(|r| r.reading).collect(),
         skipped_layers,
         not_observed,
+        trust: None,
+        loaded_skills: Vec::new(),
     }
 }
 

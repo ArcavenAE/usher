@@ -1,0 +1,251 @@
+//! Story 1.10 part B with 1.7 part B: codex trust, project skills and what a requirement
+//! or a merged table hides from `config/read`. Pure replies, public API.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+use usher_adapter_codex::{map_config_read, map_config_read_required, project_skills, read_trust};
+use usher_core::{ReadingStatus, SettingsMap, TrustState};
+use usher_knowledge::KnowledgeFile;
+
+const VERSION: &str = "0.160.1";
+const ROOT: &str = "/work/fixture-repo";
+
+fn knowledge() -> KnowledgeFile {
+    let keys = [
+        "approval_policy",
+        "approvals_reviewer",
+        "model",
+        "features.guardianv2",
+        "features.code_mode",
+        "features.multi_agent_v2",
+        "features.network_proxy",
+        "features.sleep_tool",
+        "model_providers.fixture.name",
+        "project_doc_fallback_filenames",
+    ];
+    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    for (n, key) in keys.iter().enumerate() {
+        text.push_str(&format!(
+            r#"
+[[item]]
+id = "codex.fx-{n}"
+harness = "codex"
+layer = "fast"
+class = "settings-keys"
+versions = ">=0.160.1, <1.0.0"
+summary = "A fixture key."
+reference = {{ kind = "vendor-docs", locator = "https://example.test/docs/{n}" }}
+last_verified = 2026-11-20
+settings_key = {{ key = "{key}", merge = "scalar", sensitive = false, scopes = ["any"] }}
+"#
+        ));
+    }
+    KnowledgeFile::parse(&text).expect("the fixture knowledge parses")
+}
+
+fn user() -> Value {
+    json!({"type": "user", "file": "/home/fixture/.codex/config.toml"})
+}
+
+fn project() -> Value {
+    json!({"type": "project", "dotCodexFolder": "/work/fixture-repo/.codex"})
+}
+
+/// A reply of one user layer whose every leaf, list elements included, has its origin.
+fn one_layer(config: Value) -> Value {
+    fn leaves(prefix: &str, value: &Value, out: &mut serde_json::Map<String, Value>) {
+        let join = |name: &str| match prefix {
+            "" => name.to_string(),
+            _ => format!("{prefix}.{name}"),
+        };
+        match value {
+            Value::Object(map) => map.iter().for_each(|(k, v)| leaves(&join(k), v, out)),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .for_each(|(i, v)| leaves(&join(&i.to_string()), v, out)),
+            _ => {
+                out.insert(prefix.to_string(), json!({"name": user()}));
+            }
+        }
+    }
+    let mut origins = serde_json::Map::new();
+    leaves("", &config, &mut origins);
+    json!({"config": config, "origins": origins, "layers": [{"name": user(), "config": config}]})
+}
+
+fn mapped(reply: &Value, requirements: Option<&Value>) -> SettingsMap {
+    map_config_read_required(&knowledge(), VERSION, reply, requirements).expect("a map")
+}
+
+fn status(map: &SettingsMap, key: &str, layer: &str) -> ReadingStatus {
+    let found: Vec<_> = map
+        .readings
+        .iter()
+        .filter(|r| r.key == key && r.layer == layer)
+        .collect();
+    assert_eq!(found.len(), 1, "one {layer} reading of {key}");
+    found[0].status
+}
+
+fn limited() -> Value {
+    one_layer(json!({
+        "approval_policy": "never",
+        "approvals_reviewer": "user",
+        "features": {"guardianv2": false},
+        "model": "scratch-model",
+    }))
+}
+
+#[test]
+fn a_requirement_that_limits_a_value_leaves_it_not_decided() {
+    let requirements = json!({"requirements": {
+        "allowedApprovalPolicies": ["on-request"],
+        "allowedApprovalsReviewers": ["auto_review"],
+    }});
+    let map = mapped(&limited(), Some(&requirements));
+    for key in [
+        "approval_policy",
+        "approvals_reviewer",
+        "features.guardianv2",
+    ] {
+        assert_eq!(
+            status(&map, key, "user"),
+            ReadingStatus::NotDecided,
+            "{key}"
+        );
+    }
+    assert_eq!(status(&map, "model", "user"), ReadingStatus::InEffect);
+}
+
+#[test]
+fn a_failed_requirements_read_leaves_the_limitable_keys_not_decided() {
+    let map = mapped(&limited(), None);
+    assert_eq!(
+        status(&map, "approval_policy", "user"),
+        ReadingStatus::NotDecided
+    );
+    assert_eq!(status(&map, "model", "user"), ReadingStatus::InEffect);
+}
+
+#[test]
+fn no_requirements_leaves_the_value_in_effect() {
+    let map = mapped(&limited(), Some(&json!({"requirements": null})));
+    assert_eq!(
+        status(&map, "approval_policy", "user"),
+        ReadingStatus::InEffect
+    );
+}
+
+#[test]
+fn a_key_under_a_required_model_provider_is_not_decided() {
+    let reply = one_layer(json!({"model_providers": {"fixture": {"name": "Fixture"}}}));
+    let requirements =
+        json!({"requirements": {"modelProviders": {"fixture": {"name": "Fixture"}}}});
+    let map = mapped(&reply, Some(&requirements));
+    assert_eq!(
+        status(&map, "model_providers.fixture.name", "user"),
+        ReadingStatus::NotDecided
+    );
+}
+
+#[test]
+fn a_list_without_element_origins_is_not_credited_to_a_layer() {
+    let mut reply = one_layer(json!({"project_doc_fallback_filenames": ["A.md"]}));
+    reply["origins"] = json!({});
+    let map = map_config_read(&knowledge(), VERSION, &reply).expect("a map");
+    assert_eq!(
+        status(&map, "project_doc_fallback_filenames", "user"),
+        ReadingStatus::NotDecided
+    );
+}
+
+#[test]
+fn a_switch_codex_keeps_under_a_higher_table_is_not_called_shadowed() {
+    for feature in ["code_mode", "multi_agent_v2", "network_proxy", "sleep_tool"] {
+        let table = json!({"features": {feature: {"option": true}}});
+        let reply = json!({
+            "config": {"features": {feature: {"enabled": true, "option": true}}},
+            "origins": {},
+            "layers": [
+                {"name": project(), "config": table},
+                {"name": user(), "config": {"features": {feature: true}}},
+            ],
+        });
+        let map = map_config_read(&knowledge(), VERSION, &reply).expect("a map");
+        assert_eq!(
+            status(&map, &format!("features.{feature}"), "user"),
+            ReadingStatus::NotDecided,
+            "{feature}"
+        );
+    }
+}
+
+/// A reply whose user layer records `record` for the root.
+fn recorded(record: Value) -> Value {
+    one_layer(json!({"projects": {ROOT: record}}))
+}
+
+fn state(reply: &Value) -> Option<TrustState> {
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    read_trust(&embedded, VERSION, reply, Path::new(ROOT)).map(|t| t.state)
+}
+
+#[test]
+fn codex_trust_reads_the_trust_level_and_nothing_else() {
+    let reply = recorded(json!({"trust_level": "trusted", "other": "fixture-other-field"}));
+    assert_eq!(state(&reply), Some(TrustState::Trusted));
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    let trust = read_trust(&embedded, VERSION, &reply, Path::new(ROOT));
+    assert!(!format!("{trust:?}").contains("fixture-other-field"));
+    assert_eq!(
+        state(&recorded(json!({"trust_level": "untrusted"}))),
+        Some(TrustState::NotTrusted)
+    );
+    assert_eq!(state(&recorded(json!({}))), Some(TrustState::NotRecorded));
+    assert_eq!(state(&one_layer(json!({}))), Some(TrustState::NotRecorded));
+}
+
+#[test]
+fn a_trusted_record_with_a_disabled_project_layer_is_not_confirmed() {
+    let mut reply = recorded(json!({"trust_level": "trusted"}));
+    reply["layers"].as_array_mut().expect("layers").insert(
+        0,
+        json!({"name": project(), "config": {}, "disabledReason": "untrusted"}),
+    );
+    assert_eq!(state(&reply), Some(TrustState::NotChecked));
+}
+
+#[test]
+fn both_trust_records_are_named_in_harness_knowledge() {
+    let embedded = KnowledgeFile::embedded().expect("embedded");
+    for (id, key) in [
+        ("claude-code.trust-key", "hasTrustDialogAccepted"),
+        ("codex.trust-key", "trust_level"),
+    ] {
+        let item = embedded.items().iter().find(|i| i.id() == id);
+        assert_eq!(
+            item.map(|i| i.keys().to_vec()),
+            Some(vec![key.to_string()]),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn only_the_repository_skills_are_reported_and_without_their_text() {
+    let skill = |name: &str, path: &str, scope: &str| {
+        json!({"name": name, "path": path, "scope": scope, "enabled": true,
+               "description": "fixture-skill-text"})
+    };
+    let result = json!({"data": [{"cwd": ROOT, "errors": [], "skills": [
+        skill("a", "/work/fixture-repo/.agents/skills/a/SKILL.md", "repo"),
+        skill("b", "/work/fixture-repo/.codex/skills/b/SKILL.md", "repo"),
+        skill("c", "/home/fixture/.codex/skills/c/SKILL.md", "user"),
+    ]}]});
+    let found = project_skills(&result, Path::new(ROOT));
+    let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert!(!format!("{found:?}").contains("fixture-skill-text"));
+}

@@ -16,7 +16,7 @@
 
 use std::process::{Command, Stdio};
 
-use usher_core::{RunOutput, Runner, allowed_invocations};
+use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
 /// The names copied from the inherited environment into a child. Nothing else is.
 ///
@@ -146,5 +146,16 @@ impl Runner for ProcessRunner {
             status,
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
+    }
+}
+
+impl AppServer for ProcessRunner {
+    fn exchange(
+        &self,
+        _env: &[(&str, &str)],
+        _requests: &[(&str, serde_json::Value)],
+        _deadline: std::time::Duration,
+    ) -> Result<Vec<Result<serde_json::Value, String>>, String> {
+        Err("not implemented".to_string())
     }
 }

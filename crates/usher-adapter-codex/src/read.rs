@@ -208,7 +208,20 @@ pub fn map_config_read(
         readings: rows.into_iter().map(|row| row.2).collect(),
         skipped_layers,
         not_observed,
+        trust: None,
+        loaded_skills: Vec::new(),
     })
+}
+
+/// [`map_config_read`] with what codex's `configRequirements/read` answered; `None` when
+/// that request failed.
+pub fn map_config_read_required(
+    knowledge: &KnowledgeFile,
+    harness_version: &str,
+    result: &Value,
+    _requirements: Option<&Value>,
+) -> Result<SettingsMap, UsherError> {
+    map_config_read(knowledge, harness_version, result)
 }
 
 fn refused(check: &str, status: &str) -> UsherError {

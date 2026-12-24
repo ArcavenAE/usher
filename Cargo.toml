@@ -40,6 +40,7 @@ nix = { version = "=0.32.0", default-features = false, features = ["user", "host
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 usher-testkit = { path = "crates/usher-testkit", version = "0.0.0" }
+usher-runner = { path = "crates/usher-runner", version = "0.0.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

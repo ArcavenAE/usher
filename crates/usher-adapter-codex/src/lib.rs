@@ -5,8 +5,10 @@
 #![forbid(unsafe_code)]
 
 mod read;
+mod session;
 
-pub use read::map_config_read;
+pub use read::{map_config_read, map_config_read_required};
+pub use session::{CodexRead, ReducedConfig, map_codex, project_skills, read_trust, reduce_config};
 
 /// The harness id.
 pub const HARNESS: &str = "codex";
