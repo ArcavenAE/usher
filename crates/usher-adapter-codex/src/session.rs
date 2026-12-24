@@ -49,8 +49,9 @@ const STAND_IN_URL: &str = "https://withheld.invalid/";
 /// A config file rebuilt from the allowlisted keys.
 #[derive(Debug)]
 pub struct ReducedConfig {
-    /// The root markers codex will use: the file's, or codex's default.
-    markers: Vec<String>,
+    /// The root markers codex will use: the file's, or codex's default. `None` when the
+    /// file's hold one usher cannot carry.
+    markers: Option<Vec<Marker>>,
     /// The file to give codex.
     pub text: String,
     /// The keys whose values codex was not given.
@@ -86,38 +87,76 @@ enum Keep {
     Descend,
 }
 
-/// The root markers of a `project_root_markers` value, when every one names a path usher
-/// can make inside its private directory. Otherwise the list is left out and codex uses
-/// its default.
-fn root_markers(item: &Item) -> Option<Vec<String>> {
+/// `path` as codex joins and normalizes it: by its text alone, with `.` dropped and `..`
+/// taking away the part before it. `None` when a `..` has no part to take away.
+fn normalized(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !out.has_root() {
+                    return None;
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+/// One root marker, as codex reads it.
+#[derive(Debug, Clone)]
+struct Marker {
+    path: PathBuf,
+    /// codex counts a `.git` directory only with a `HEAD`, for the exact name `.git`.
+    needs_head: bool,
+}
+
+fn marker(written: &str) -> Option<Marker> {
+    // codex expands a leading `~` to a home directory.
+    if written == "~" || written.starts_with("~/") {
+        return None;
+    }
+    let path = normalized(Path::new(written))?;
+    let first = path.components().next()?;
+    if !matches!(first, Component::Normal(_)) {
+        return None;
+    }
+    // The names usher uses in its private directory, in any case: the disk may not tell.
+    let first = first.as_os_str().to_str()?;
+    let ours = ["codex-home", "home", "tmp", ".codex"];
+    if ours.iter().any(|name| first.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    Some(Marker {
+        needs_head: written == ".git",
+        path,
+    })
+}
+
+/// The root markers of a `project_root_markers` value, when usher can carry every one:
+/// read it as codex does, and make it inside its private directory.
+fn root_markers(item: &Item) -> Option<Vec<Marker>> {
     item.as_array()?
         .iter()
-        .map(|entry| {
-            let marker = entry.as_str()?;
-            let mut parts = Path::new(marker).components();
-            let first = parts.next()?;
-            let ours = ["codex-home", "home", "tmp", ".codex"];
-            let taken = ours.iter().any(|name| first.as_os_str() == *name);
-            let inside = matches!(first, Component::Normal(_))
-                && parts.all(|part| matches!(part, Component::Normal(_)));
-            (inside && !taken).then(|| marker.to_string())
-        })
+        .map(|entry| marker(entry.as_str()?))
         .collect()
 }
 
 /// Whether codex, mapping `directory`, would read the real codex home as a project layer.
 /// It reads `.codex` in each directory from the given one up to the first that holds a
 /// root marker, or in the given one alone when none does.
-fn reaches_home(directory: &Path, markers: &[String], codex_home: &Path) -> bool {
+fn reaches_home(directory: &Path, markers: &[Marker], codex_home: &Path) -> bool {
     let resolved_home = fs::canonicalize(codex_home).ok();
     let is_home = |folder: PathBuf| {
         folder.is_dir() && (folder == codex_home || fs::canonicalize(&folder).ok() == resolved_home)
     };
     let marked = |folder: &Path| {
         markers.iter().any(|marker| {
-            let path = folder.join(marker);
+            let path = folder.join(&marker.path);
             fs::metadata(&path).is_ok_and(|found| {
-                marker != ".git" || !found.is_dir() || path.join("HEAD").exists()
+                !marker.needs_head || !found.is_dir() || path.join("HEAD").exists()
             })
         })
     };
@@ -127,7 +166,8 @@ fn reaches_home(directory: &Path, markers: &[String], codex_home: &Path) -> bool
             .take(found + 1)
             .any(|folder| is_home(folder.join(".codex")))
     };
-    // codex walks the path as written; the resolved one is checked as well.
+    // codex walks the normalized text. The resolved path is checked as well, which is
+    // stricter than codex on purpose: it can refuse where codex would not get there.
     walk(directory) || fs::canonicalize(directory).is_ok_and(|resolved| walk(&resolved))
 }
 
@@ -260,10 +300,10 @@ pub fn reduce_config(text: &str) -> Result<ReducedConfig, UsherError> {
     let table = rebuild(source.as_table(), &mut Vec::new(), &mut left_out);
     let mut copy = DocumentMut::new();
     *copy.as_table_mut() = table;
-    let markers = source
-        .get("project_root_markers")
-        .and_then(root_markers)
-        .unwrap_or_else(|| vec![".git".to_string()]);
+    let markers = match source.get("project_root_markers") {
+        Some(item) => root_markers(item),
+        None => marker(".git").map(|git| vec![git]),
+    };
     Ok(ReducedConfig {
         markers,
         text: copy.to_string(),
@@ -318,7 +358,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn create(state_dir: &Path, config: &str, markers: &[String]) -> io::Result<Workspace> {
+    fn create(state_dir: &Path, config: &str, markers: &[Marker]) -> io::Result<Workspace> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(state_dir)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -347,9 +387,15 @@ impl Workspace {
         private.create(workspace.root.join(".git"))?;
         fs::write(workspace.root.join(".git/HEAD"), "ref: refs/heads/main\n")?;
         for marker in markers {
-            let path = workspace.root.join(marker);
+            let path = workspace.root.join(&marker.path);
             if !path.exists() {
-                private.create(path)?;
+                private.create(path).map_err(|why| {
+                    io::Error::other(format!(
+                        "the root marker `{}` cannot be made: {}",
+                        marker.path.display(),
+                        why.kind()
+                    ))
+                })?;
             }
         }
         Ok(workspace)
@@ -375,17 +421,37 @@ pub fn map_codex(
     read: &CodexRead<'_>,
 ) -> Result<SettingsMap, UsherError> {
     let reduced = reduce_config(&source_text(read.codex_home)?)?;
-    if reaches_home(read.directory, &reduced.markers, read.codex_home) {
-        return Ok(not_run(read.harness_version));
+    if !read.directory.is_absolute() {
+        return Err(failed(
+            "the directory is an absolute path",
+            "it is relative",
+            "name the directory by its absolute path",
+        ));
     }
-    let workspace =
-        Workspace::create(read.state_dir, &reduced.text, &reduced.markers).map_err(|why| {
-            failed(
-                "the private copy can be made",
-                &why.kind().to_string(),
-                "check usher's state directory",
-            )
-        })?;
+    // codex normalizes the text of a path, so the check and the request get that form.
+    let directory = normalized(read.directory).unwrap_or_else(|| read.directory.to_path_buf());
+    let Some(markers) = &reduced.markers else {
+        return Ok(not_run(
+            read.harness_version,
+            "your project_root_markers holds a marker usher cannot carry",
+        ));
+    };
+    if reaches_home(&directory, markers, read.codex_home) {
+        return Ok(not_run(
+            read.harness_version,
+            "from this directory codex would read the real codex home as a project layer",
+        ));
+    }
+    let workspace = Workspace::create(read.state_dir, &reduced.text, markers).map_err(|why| {
+        failed(
+            "the private copy can be made",
+            &match why.kind() {
+                io::ErrorKind::Other => why.to_string(),
+                kind => kind.to_string(),
+            },
+            "check usher's state directory and your project_root_markers",
+        )
+    })?;
     let copy = workspace.root.join("codex-home");
     let dir = |path: &Path| path.display().to_string();
     let env = [
@@ -397,10 +463,10 @@ pub fn map_codex(
     let requests = [
         (
             "config/read",
-            json!({"cwd": dir(read.directory), "includeLayers": true}),
+            json!({"cwd": dir(&directory), "includeLayers": true}),
         ),
         ("configRequirements/read", Value::Null),
-        ("skills/list", json!({"cwds": [dir(read.directory)]})),
+        ("skills/list", json!({"cwds": [dir(&directory)]})),
     ];
     let answers = server.exchange(&env, &requests, DEADLINE).map_err(|why| {
         failed(
@@ -486,7 +552,7 @@ pub fn map_codex(
 }
 
 /// The map of a directory codex is not started for.
-fn not_run(harness_version: &str) -> SettingsMap {
+fn not_run(harness_version: &str, why: &str) -> SettingsMap {
     SettingsMap {
         harness: HARNESS.to_string(),
         harness_version: Version::parse(harness_version)
@@ -494,10 +560,7 @@ fn not_run(harness_version: &str) -> SettingsMap {
             .map(|_| harness_version.to_string()),
         readings: Vec::new(),
         skipped_layers: Vec::new(),
-        not_observed: vec![NotObserved::CodexNotRun(
-            "from this directory codex would read the real codex home as a project layer"
-                .to_string(),
-        )],
+        not_observed: vec![NotObserved::CodexNotRun(why.to_string())],
         trust: None,
         loaded_skills: Vec::new(),
     }
