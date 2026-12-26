@@ -950,3 +950,153 @@ fn observing_changes_nothing() {
         "nothing is created, written or touched"
     );
 }
+
+/// What a row says when a file above it was not read.
+fn blocked_by(path: &Path) -> String {
+    format!(
+        "{} was not read and may override this",
+        path.to_str().expect("a UTF-8 path")
+    )
+}
+
+#[test]
+fn a_file_goose_reads_and_usher_does_not_leaves_lower_layers_undecided() {
+    let deep = format!("fx_deep: {}1{}\n", "[".repeat(20), "]".repeat(20));
+    let large = format!("fx_large: {}\n", "a".repeat(1024 * 1024));
+    for (name, content) in [
+        ("alias.yaml", "fx_one: &a 1\nfx_two: *a\n"),
+        ("deep.yaml", deep.as_str()),
+        ("large.yaml", large.as_str()),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.system("GOOSE_MAX_TURNS: 1\nextensions:\n  fx-one:\n    enabled: true\n");
+        let added = fixture.additional(&[(name, content)]);
+        fixture.user("active_provider: fx-a\n");
+        fixture.set("GOOSE_MODE", "approve");
+        let map = fixture.map();
+
+        for key in ["GOOSE_MAX_TURNS", "extensions.fx-one.enabled"] {
+            assert_eq!(
+                rows(&map, key),
+                vec![("system", ReadingStatus::NotDecided, None)],
+                "{name} may override {key} from below it"
+            );
+            assert_eq!(
+                notes(&map, key, "system"),
+                vec![Some(blocked_by(&added[0]).as_str())],
+                "the row names the file that was not read"
+            );
+        }
+        assert_eq!(
+            rows(&map, "active_provider"),
+            vec![("user", InEffect, Some(json!("fx-a")))],
+            "a layer above {name} is decided"
+        );
+        assert_eq!(
+            rows(&map, "GOOSE_MODE"),
+            vec![("environment", InEffect, None)],
+            "a variable is decided"
+        );
+    }
+}
+
+#[test]
+fn a_relative_path_and_a_refused_secrets_file_block_the_layers_below() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    let secrets = fixture.user_file().with_file_name("secrets.yaml");
+    write(&secrets, "FX_STORED_KEY: made-up-stored\n");
+    for unread in [PathBuf::from("relative/added.yaml"), secrets] {
+        fixture.set("GOOSE_ADDITIONAL_CONFIG_FILES", &text(&unread));
+        let map = fixture.map();
+        assert_eq!(
+            rows(&map, "GOOSE_MAX_TURNS"),
+            vec![("system", ReadingStatus::NotDecided, None)],
+            "{} may override the system file",
+            unread.display()
+        );
+    }
+}
+
+#[test]
+fn a_file_goose_skips_blocks_nothing() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    fixture.additional(&[
+        ("broken.yaml", "key: [unclosed\n"),
+        ("list.yaml", "- one\n"),
+    ]);
+
+    assert_eq!(
+        rows(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![("system", InEffect, Some(json!(1)))],
+        "goose skips these too, so the lower value is in effect"
+    );
+}
+
+#[test]
+fn a_secrets_file_outside_the_config_folder_is_refused_without_calling_it_gooses() {
+    let mut fixture = Fixture::new();
+    let added = fixture.additional(&[("secrets.yaml", "FX_STORED_KEY: made-up-stored\n")]);
+    let map = fixture.map();
+
+    assert_eq!(
+        unread_files(&map),
+        vec![(
+            "additional".to_string(),
+            added[0].clone(),
+            "is named like a secrets file; not opened".to_string(),
+        )],
+        "a file of that name is refused wherever it is"
+    );
+    assert_never_shown(&map, &["made-up-stored"]);
+}
+
+#[test]
+fn a_link_to_gooses_secrets_file_under_another_name_is_refused() {
+    let mut fixture = Fixture::new();
+    let secrets = fixture.user_file().with_file_name("secrets.yaml");
+    write(&secrets, "FX_STORED_KEY: made-up-stored\n");
+    let link = fixture.scratch.root().join("innocent.yaml");
+    std::os::unix::fs::symlink(&secrets, &link).expect("a link");
+    fixture.set("GOOSE_ADDITIONAL_CONFIG_FILES", &text(&link));
+    let map = fixture.map();
+
+    assert_eq!(
+        unread_files(&map),
+        vec![(
+            "additional".to_string(),
+            link,
+            "is goose's secrets file; not opened".to_string(),
+        )],
+        "the link reaches goose's secrets file"
+    );
+    assert!(rows(&map, "FX_STORED_KEY").is_empty(), "nothing is mapped");
+    assert_never_shown(&map, &["made-up-stored"]);
+}
+
+#[test]
+fn an_empty_table_in_a_higher_layer_shadows_nothing_and_is_not_shadowed() {
+    let fixture = Fixture::new();
+    fixture.system(
+        "extensions:\n  fx-one:\n    enabled: true\nproviders:\n  fx-a:\n    model: model-a\n",
+    );
+    fixture.user("extensions:\n  fx-one: {}\nproviders: {}\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "extensions.fx-one"),
+        vec![("user", ValueNotRead, None)],
+        "an empty entry is merged, not shadowed"
+    );
+    assert_eq!(
+        rows(&map, "providers"),
+        vec![("user", ValueNotRead, None)],
+        "an empty table is merged, not shadowed"
+    );
+    assert_eq!(
+        rows(&map, "extensions.fx-one.enabled"),
+        vec![("system", InEffect, Some(json!(true)))],
+        "the lower field is kept"
+    );
+}
