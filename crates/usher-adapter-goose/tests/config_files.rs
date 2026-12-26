@@ -403,8 +403,7 @@ fn a_provider_chosen_by_variable_shows_in_no_row() {
             vec![("environment", InEffect, None)],
             "GOOSE_MODEL sits at its own name, not under the chosen provider"
         );
-        let note =
-            format!("{variable} chooses the provider; whether this model is used is not decided");
+        let note = UNSETTLED.to_string();
         for (key, model) in [
             ("providers.fx-a.model", "model-a"),
             ("providers.fx-b.model", "model-b"),
@@ -1328,4 +1327,131 @@ fn a_relative_part_of_the_file_list_is_named_by_position() {
         vec![Some("entry 2 was not read and may override this")]
     );
     assert_never_shown(&map, &["made-up-folder"]);
+}
+
+const UNSETTLED: &str = "which provider and model goose uses is not settled";
+const TWO_MODELS: &str = "providers:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n";
+
+/// GOOSE_MODEL is set and the files do not settle the provider: its row stays at its name.
+fn assert_model_sits_at_its_own_name(fixture: &mut Fixture, why: &str) {
+    fixture.set("GOOSE_MODEL", "made-up-model");
+    let map = fixture.map();
+    assert_eq!(
+        rows(&map, "GOOSE_MODEL")[0],
+        ("environment", InEffect, None),
+        "{why}"
+    );
+    assert_eq!(
+        notes(&map, "providers.fx-a.model", "user"),
+        vec![Some(UNSETTLED)],
+        "{why}"
+    );
+}
+
+#[test]
+fn an_unread_file_below_the_deciding_key_leaves_the_provider_unsettled() {
+    let mut fixture = Fixture::new();
+    fixture.system("fx_one: &a 1\nfx_two: *a\n");
+    fixture.user(&format!("active_provider: fx-a\n{TWO_MODELS}"));
+    assert_model_sits_at_its_own_name(&mut fixture, "a file goose loads was not read");
+}
+
+#[test]
+fn a_shadowed_model_row_stays_shadowed_when_nothing_is_settled() {
+    let mut fixture = Fixture::new();
+    fixture.system("providers:\n  fx-a:\n    model: model-low\n");
+    fixture.user(&format!("active_provider: fx-a\n{TWO_MODELS}"));
+    fixture.set("GOOSE_PROVIDER", "fx-b");
+    let statuses: Vec<_> = rows(&fixture.map(), "providers.fx-a.model")
+        .iter()
+        .map(|row| (row.0, row.1))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![("user", ReadingStatus::NotDecided), ("system", Shadowed)],
+        "the files alone shadow the lower row"
+    );
+}
+
+#[test]
+fn a_provider_from_an_unlisted_key_is_not_named_in_a_row_key() {
+    let mut fixture = Fixture::new();
+    fixture.user(&format!("GOOSE_PROVIDER: fx-a\n{TWO_MODELS}"));
+    assert_model_sits_at_its_own_name(&mut fixture, "usher may not show that key's value");
+}
+
+#[test]
+fn a_tagged_active_provider_is_not_treated_as_absent() {
+    let mut fixture = Fixture::new();
+    fixture.user(&format!(
+        "active_provider: !x fx-a\nGOOSE_PROVIDER: fx-b\n{TWO_MODELS}"
+    ));
+    assert_model_sits_at_its_own_name(&mut fixture, "the deciding key is not a plain string");
+}
+
+#[test]
+fn a_model_a_higher_file_removed_no_longer_counts() {
+    for providers in ["providers:\n", "providers:\n  fx-a: 5\n"] {
+        let fixture = Fixture::new();
+        fixture.system("providers:\n  fx-a:\n    model: model-a\n");
+        fixture.user(&format!(
+            "GOOSE_MODEL: model-old\nactive_provider: fx-a\n{providers}"
+        ));
+        assert_eq!(
+            rows(&fixture.map(), "GOOSE_MODEL"),
+            vec![("user", ValueNotRead, None)],
+            "{providers:?} leaves the old key deciding"
+        );
+    }
+}
+
+#[test]
+fn a_built_in_switch_is_decided_only_by_its_own_value() {
+    let fixture = Fixture::new();
+    fixture.system("extensions:\n  developer:\n    enabled: true\n");
+    fixture.user("extensions:\n  developer:\n    enabled: 'yes'\n");
+    assert_eq!(
+        rows(&fixture.map(), "extensions.developer.enabled")[0].1,
+        ReadingStatus::NotDecided,
+        "another file's boolean does not decide this row"
+    );
+}
+
+#[test]
+fn a_tag_on_a_key_a_list_or_a_table_leaves_the_file_unread() {
+    for yaml in [
+        "!x GOOSE_MODE: auto\n",
+        "GOOSE_MODE: !x [auto]\n",
+        "extensions: !x\n  fx-one:\n    enabled: true\n",
+    ] {
+        let fixture = Fixture::new();
+        fixture.user(yaml);
+        let reasons: Vec<_> = unread_files(&fixture.map())
+            .into_iter()
+            .map(|unread| unread.2)
+            .collect();
+        assert_eq!(
+            reasons,
+            vec!["has a YAML tag on a key, list or table, which usher does not read"],
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pipe_is_refused_before_it_is_opened() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.user_file().parent().expect("a parent")).expect("the folder");
+    // With no permissions an open would fail first, so the reason shows none was tried.
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "000"])
+        .arg(fixture.user_file())
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let reasons: Vec<_> = unread_files(&fixture.map())
+        .into_iter()
+        .map(|unread| unread.2)
+        .collect();
+    assert_eq!(reasons, vec!["is not a regular file"]);
 }
