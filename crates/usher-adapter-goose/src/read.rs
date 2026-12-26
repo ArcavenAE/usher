@@ -174,7 +174,7 @@ pub fn map_goose(
                         .is_some_and(|prefix| owned.contains(&(prefix.to_vec(), rank)))
                 })
             };
-            let (mut value, mut note) = match shown(&path, node, &listed) {
+            let (value, mut note) = match shown(&path, node, &listed) {
                 Ok(value) => (Some(value), None),
                 Err(why) => (None, Some(why.to_string())),
             };
@@ -192,7 +192,6 @@ pub fn map_goose(
                     Some(note) => format!("{note}; {why}"),
                     None => why,
                 });
-                value = None;
                 ReadingStatus::NotDecided
             } else if value.is_none() {
                 ReadingStatus::ValueNotRead

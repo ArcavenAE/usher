@@ -969,16 +969,21 @@ fn a_file_goose_reads_and_usher_does_not_leaves_lower_layers_undecided() {
         ("large.yaml", large.as_str()),
     ] {
         let mut fixture = Fixture::new();
-        fixture.system("GOOSE_MAX_TURNS: 1\nextensions:\n  fx-one:\n    enabled: true\n");
+        fixture.system(
+            "GOOSE_MAX_TURNS: 1\nfx_unlisted: made-up-low\nextensions:\n  fx-one:\n    enabled: true\n    envs:\n      FX_TOKEN: made-up-token\n",
+        );
         let added = fixture.additional(&[(name, content)]);
         fixture.user("active_provider: fx-a\n");
         fixture.set("GOOSE_MODE", "approve");
         let map = fixture.map();
 
-        for key in ["GOOSE_MAX_TURNS", "extensions.fx-one.enabled"] {
+        for (key, value) in [
+            ("GOOSE_MAX_TURNS", json!(1)),
+            ("extensions.fx-one.enabled", json!(true)),
+        ] {
             assert_eq!(
                 rows(&map, key),
-                vec![("system", ReadingStatus::NotDecided, None)],
+                vec![("system", ReadingStatus::NotDecided, Some(value))],
                 "{name} may override {key} from below it"
             );
             assert_eq!(
@@ -987,6 +992,14 @@ fn a_file_goose_reads_and_usher_does_not_leaves_lower_layers_undecided() {
                 "the row names the file that was not read"
             );
         }
+        for key in ["fx_unlisted", "extensions.fx-one.envs.FX_TOKEN"] {
+            assert_eq!(
+                rows(&map, key),
+                vec![("system", ReadingStatus::NotDecided, None)],
+                "{key} stays name only under {name}"
+            );
+        }
+        assert_never_shown(&map, &["made-up-low", "made-up-token"]);
         assert_eq!(
             rows(&map, "active_provider"),
             vec![("user", InEffect, Some(json!("fx-a")))],
@@ -1011,7 +1024,7 @@ fn a_relative_path_and_a_refused_secrets_file_block_the_layers_below() {
         let map = fixture.map();
         assert_eq!(
             rows(&map, "GOOSE_MAX_TURNS"),
-            vec![("system", ReadingStatus::NotDecided, None)],
+            vec![("system", ReadingStatus::NotDecided, Some(json!(1)))],
             "{} may override the system file",
             unread.display()
         );
