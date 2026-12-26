@@ -1443,12 +1443,7 @@ fn a_pipe_is_refused_before_it_is_opened() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.user_file().parent().expect("a parent")).expect("the folder");
     // With no permissions an open would fail first, so the reason shows none was tried.
-    let made = std::process::Command::new("mkfifo")
-        .args(["-m", "000"])
-        .arg(fixture.user_file())
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success());
+    nix::unistd::mkfifo(&fixture.user_file(), nix::sys::stat::Mode::empty()).expect("a pipe");
     let reasons: Vec<_> = unread_files(&fixture.map())
         .into_iter()
         .map(|unread| unread.2)

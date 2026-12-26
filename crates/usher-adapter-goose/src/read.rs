@@ -8,7 +8,12 @@
 //!
 //! Values are kept only for keys knowledge marks readable and not sensitive (AD-8). No
 //! variable's value is shown, except that file paths taken from the folder and file-list
-//! variables appear as locations. goose's secrets file and keyring are not opened. Nothing is written and no process is started.
+//! variables appear as locations. goose's secrets file and keyring are not opened.
+//! Nothing is written and no process is started.
+//!
+//! Two ways to reach a secrets file are not covered: a link swapped between the open
+//! and the name check, and a hard link with another name to a `secrets.yaml` outside
+//! the user config folder.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -75,6 +80,7 @@ const NAME_ONLY: &str = "value not read: env and headers entries show by name on
 const HOLDS_TABLE: &str = "value not read: the value holds a table";
 const DIFFERS: &str = "value not read: goose may read it differently";
 const REWRITTEN: &str = "goose rewrites its built-in extension entries on load";
+const UNSETTLED: &str = "which provider and model goose uses is not settled";
 const SECRETS: &str = "is goose's secrets file; not opened";
 const NAMED_SECRETS: &str = "is named like a secrets file; not opened";
 
@@ -102,16 +108,6 @@ impl Unread {
             goose_loads: false,
         }
     }
-}
-
-/// What settles which provider is active.
-enum Provider {
-    /// A variable does, so which one it is must not show.
-    Variable(&'static str),
-    /// A file that was not read may.
-    InDoubt(PathBuf),
-    /// The files do, or none names one.
-    Files(Option<String>),
 }
 
 /// One file that was read.
@@ -195,8 +191,8 @@ pub fn map_goose(
         None => Vec::new(),
     };
 
-    let provider = provider(variables, &layers, blocked.as_ref());
-    let overrides = overrides(variables, &layers, &listed, &provider);
+    let settled = settled_provider(variables, &layers, &listed, blocked.is_some());
+    let overrides = overrides(variables, &layers, &listed, settled.as_deref());
     let owned = owned(&layers);
     let mut rows: Vec<(String, usize, SettingReading)> = Vec::new();
     for (rank, layer) in layers.iter().enumerate() {
@@ -248,7 +244,14 @@ pub fn map_goose(
             } else {
                 ReadingStatus::InEffect
             };
-            let (status, note) = decided(&path, status, note, &provider, variables, &layers, above);
+            let (status, note) = decided(
+                (&path, node),
+                (status, note),
+                settled.as_deref(),
+                variables,
+                &layers,
+                &owned,
+            );
             let reading = SettingReading {
                 key: key.clone(),
                 layer: layer.name.to_string(),
@@ -353,9 +356,21 @@ fn read(path: &Path, secrets: &Path) -> Result<Option<Vec<(String, Node)>>, Unre
     // goose runs as the same user, so what cannot be read here it cannot read either.
     let cannot =
         |why: io::Error| Unread::skipped_by_goose(&format!("cannot be read: {}", why.kind()));
-    // Looked at before the open, so that a secrets file is not even opened.
+    let regular = |found: &fs::Metadata| {
+        if found.is_file() {
+            return Ok(());
+        }
+        Err(Unread {
+            reason: "is not a regular file".to_string(),
+            goose_loads: !found.is_dir(),
+        })
+    };
+    // Looked at before the open, so that neither a secrets file nor a pipe is opened.
     match fs::metadata(path) {
-        Ok(found) => refuse_secrets(path, &found, secrets)?,
+        Ok(found) => {
+            refuse_secrets(path, &found, secrets)?;
+            regular(&found)?;
+        }
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(why) => return Err(cannot(why)),
     }
@@ -374,12 +389,7 @@ fn read(path: &Path, secrets: &Path) -> Result<Option<Vec<(String, Node)>>, Unre
     // test; goose's own secrets file is excluded by identity on the open handle.
     let found = file.metadata().map_err(cannot)?;
     refuse_secrets(path, &found, secrets)?;
-    if !found.is_file() {
-        return Err(Unread {
-            reason: "is not a regular file".to_string(),
-            goose_loads: !found.is_dir(),
-        });
-    }
+    regular(&found)?;
     let mut bytes = Vec::new();
     file.take(FILE_LIMIT + 1)
         .read_to_end(&mut bytes)
@@ -569,7 +579,7 @@ fn overrides(
     variables: &BTreeMap<String, String>,
     layers: &[Layer],
     listed: &[&SettingsKeyFact],
-    provider: &Provider,
+    settled: Option<&str>,
 ) -> Vec<Override> {
     let file_keys = layers
         .iter()
@@ -609,14 +619,13 @@ fn overrides(
     if variables.contains_key("GOOSE_MODEL") {
         // A row is put under a provider only when a file names that provider, so that no
         // variable's value can appear inside a key.
-        let key = match provider {
-            Provider::Files(Some(name)) if has_entry(layers, name) => Some(print_path(&[
+        let key = settled.filter(|name| has_entry(layers, name)).map(|name| {
+            print_path(&[
                 "providers".to_string(),
-                name.clone(),
+                name.to_string(),
                 "model".to_string(),
-            ])),
-            _ => None,
-        };
+            ])
+        });
         if let Some(key) = key {
             found.insert((key, "GOOSE_MODEL".to_string()), true);
             taken.insert("GOOSE_MODEL");
@@ -641,43 +650,12 @@ fn overrides(
         .collect()
 }
 
-/// The text the highest file that sets `key` gives it.
-fn file_text<'a>(layers: &'a [Layer], key: &str) -> Option<&'a str> {
+/// The value the highest file that sets a top-level `key` gives it.
+fn highest<'a>(layers: &'a [Layer], key: &str) -> Option<&'a Node> {
     layers
         .iter()
         .rev()
-        .find_map(|layer| layer.table.iter().find(|(name, _)| name == key))
-        .and_then(|(_, node)| match node {
-            Node::Scalar(Some(Value::String(text))) => Some(text.as_str()),
-            _ => None,
-        })
-}
-
-/// goose's lookup order (`config/providers.rs` at 250d77de): `GOOSE_PROVIDER`, then
-/// `active_provider` from its variable or the files, then the old `GOOSE_PROVIDER` key.
-fn provider(
-    variables: &BTreeMap<String, String>,
-    layers: &[Layer],
-    blocked: Option<&(usize, PathBuf)>,
-) -> Provider {
-    for variable in ["GOOSE_PROVIDER", "ACTIVE_PROVIDER"] {
-        if variables.contains_key(variable) {
-            return Provider::Variable(variable);
-        }
-    }
-    let set_at = layers
-        .iter()
-        .rposition(|layer| child(&layer.table, "active_provider").is_some());
-    if let Some((below, unread)) = blocked
-        && set_at.is_none_or(|rank| rank < *below)
-    {
-        return Provider::InDoubt(unread.clone());
-    }
-    Provider::Files(
-        file_text(layers, "active_provider")
-            .or_else(|| file_text(layers, "GOOSE_PROVIDER"))
-            .map(str::to_string),
-    )
+        .find_map(|layer| child(&layer.table, key))
 }
 
 /// The value one table gives a name.
@@ -688,132 +666,101 @@ fn child<'a>(table: &'a [(String, Node)], name: &str) -> Option<&'a Node> {
         .map(|(_, node)| node)
 }
 
-/// Whether the files give one provider's entry a model.
-fn has_model(layers: &[Layer], provider: &str) -> bool {
-    layers
+/// The provider, when the files alone settle it: every file goose loads was read, no
+/// variable chooses it, and the deciding key holds a string that may be shown. goose
+/// looks at `active_provider`, then at the old `GOOSE_PROVIDER` key
+/// (`config/providers.rs` at 250d77de).
+fn settled_provider(
+    variables: &BTreeMap<String, String>,
+    layers: &[Layer],
+    listed: &[&SettingsKeyFact],
+    unread: bool,
+) -> Option<String> {
+    let chosen = ["GOOSE_PROVIDER", "ACTIVE_PROVIDER"]
         .iter()
-        .rev()
-        .find_map(|layer| match child(&layer.table, "providers")? {
-            Node::Table(entries) => match child(entries, provider)? {
-                Node::Table(fields) => child(fields, "model"),
-                _ => None,
-            },
-            _ => None,
-        })
-        .is_some_and(
-            |node| !matches!(node, Node::Scalar(Some(Value::String(text))) if text.is_empty()),
-        )
+        .any(|variable| variables.contains_key(*variable));
+    if unread || chosen {
+        return None;
+    }
+    let (key, node) = ["active_provider", "GOOSE_PROVIDER"]
+        .iter()
+        .find_map(|key| highest(layers, key).map(|node| (*key, node)))?;
+    match shown(&[key.to_string()], node, listed) {
+        Ok(Value::String(name)) => Some(name),
+        _ => None,
+    }
 }
 
-/// Whether any provider has a model.
-fn any_model(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| {
-        matches!(child(&layer.table, "providers"), Some(Node::Table(entries))
-            if entries.iter().any(|(entry, _)| has_model(layers, entry)))
+/// Whether the merged files give one provider's entry a model.
+fn has_model(layers: &[Layer], owned: &BTreeSet<(Vec<String>, usize)>, provider: &str) -> bool {
+    owned.iter().any(|(unit, rank)| {
+        unit.iter().eq(["providers", provider, "model"])
+            && layers
+                .get(*rank)
+                .and_then(|layer| match child(&layer.table, "providers")? {
+                    Node::Table(entries) => match child(entries, provider)? {
+                        Node::Table(fields) => child(fields, "model"),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .is_some_and(|node| {
+                    !matches!(node, Node::Scalar(Some(Value::String(text))) if text.is_empty())
+                })
     })
 }
 
 /// A file row's status once what the files alone cannot settle is taken into account:
-/// the provider, goose's older keys and the entries goose rewrites.
+/// the provider and model, goose's older keys and the entries goose rewrites.
 fn decided(
-    path: &[String],
-    status: ReadingStatus,
-    note: Option<String>,
-    provider: &Provider,
+    (path, node): (&[String], &Node),
+    (status, note): (ReadingStatus, Option<String>),
+    settled: Option<&str>,
     variables: &BTreeMap<String, String>,
     layers: &[Layer],
-    above: Option<&PathBuf>,
+    owned: &BTreeSet<(Vec<String>, usize)>,
 ) -> (ReadingStatus, Option<String>) {
-    use ReadingStatus::{InEffect, NotDecided, OverriddenByEnvironment, Shadowed, ValueNotRead};
-    if status == OverriddenByEnvironment {
+    use ReadingStatus::{NotDecided, OverriddenByEnvironment, Shadowed};
+    // Neither is changed here, so a row a higher file shadows hints at nothing.
+    if matches!(status, OverriddenByEnvironment | Shadowed) {
         return (status, note);
     }
     // Why a value is not read stays in front of what is added here.
-    let base = note
-        .as_deref()
-        .filter(|note| note.starts_with("value not read"))
-        .map(|note| note.split("; ").next().unwrap_or(note).to_string());
-    let with = |why: String| {
-        Some(match &base {
+    let with = |status: ReadingStatus, why: &str| {
+        let base = note
+            .as_deref()
+            .filter(|note| note.starts_with("value not read"))
+            .map(|note| note.split("; ").next().unwrap_or(note));
+        let note = match base {
             Some(base) => format!("{base}; {why}"),
-            None => why,
-        })
+            None => why.to_string(),
+        };
+        (status, Some(note))
     };
-    let unread = |file: &PathBuf| format!("{} was not read and may override this", file.display());
+    let set_by_variable = ["GOOSE_PROVIDER", "ACTIVE_PROVIDER", "GOOSE_MODEL"]
+        .iter()
+        .any(|variable| variables.contains_key(*variable));
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
     match names.as_slice() {
+        ["GOOSE_PROVIDER" | "GOOSE_MODEL"] if settled.is_none() => with(NotDecided, UNSETTLED),
         // Every provider's model alike, so none of them hints at what a variable holds.
-        ["providers", _, "model"] => match provider {
-            Provider::Variable(variable) => (
-                NotDecided,
-                with(format!(
-                    "{variable} chooses the provider; whether this model is used is not decided"
-                )),
-            ),
-            Provider::InDoubt(file) if variables.contains_key("GOOSE_MODEL") => (
-                NotDecided,
-                with(format!(
-                    "{} was not read and may choose the provider; whether GOOSE_MODEL replaces this model is not decided",
-                    file.display()
-                )),
-            ),
-            _ => (status, note),
-        },
-        ["GOOSE_PROVIDER"] if status != Shadowed => {
-            if variables.contains_key("ACTIVE_PROVIDER") {
-                (
-                    Shadowed,
-                    with("ACTIVE_PROVIDER decides instead".to_string()),
-                )
-            } else if file_text(layers, "active_provider").is_some() {
-                (
-                    Shadowed,
-                    with("active_provider decides instead".to_string()),
-                )
-            } else if let Provider::InDoubt(file) = provider {
-                (NotDecided, with(unread(file)))
-            } else {
-                (status, note)
-            }
+        ["providers", _, "model"] if settled.is_none() && set_by_variable => {
+            with(NotDecided, UNSETTLED)
         }
-        ["GOOSE_MODEL"] if status != Shadowed => {
-            let unsure = || {
-                (
-                    NotDecided,
-                    with("which model goose uses is not known".to_string()),
-                )
-            };
-            match provider {
-                Provider::Variable(_) if any_model(layers) => unsure(),
-                Provider::InDoubt(_) => unsure(),
-                Provider::Files(Some(name)) if has_model(layers, name) => (
-                    Shadowed,
-                    with("the active provider's own model decides instead".to_string()),
-                ),
-                // An unread file may give the provider a model of its own.
-                Provider::Files(Some(_)) => match above {
-                    Some(file) => (NotDecided, with(unread(file))),
-                    None => (status, note),
-                },
-                _ => (status, note),
-            }
+        ["GOOSE_PROVIDER"] if highest(layers, "active_provider").is_some() => {
+            with(Shadowed, "active_provider decides instead")
+        }
+        ["GOOSE_MODEL"] if settled.is_some_and(|name| has_model(layers, owned, name)) => {
+            with(Shadowed, "the active provider's own model decides instead")
         }
         ["extensions", name, rest @ ..]
-            if matches!(status, InEffect | ValueNotRead) && BUILT_IN_EXTENSIONS.contains(name) =>
+            if status != NotDecided
+                && BUILT_IN_EXTENSIONS.contains(name)
+                && !(rest == ["enabled"] && matches!(node, Node::Scalar(Some(Value::Bool(_))))) =>
         {
-            let switch = rest == ["enabled"]
-                && layers.iter().any(|layer| {
-                    leaves(&layer.table, &|_| false).iter().any(|(at, node)| {
-                        at == path && matches!(node, Node::Scalar(Some(Value::Bool(_))))
-                    })
-                });
-            if switch {
-                (status, note)
-            } else {
-                (NotDecided, with(REWRITTEN.to_string()))
-            }
+            with(NotDecided, REWRITTEN)
         }
-        _ => (status, note),
+        _ => (status, note.clone()),
     }
 }
 

@@ -15,10 +15,11 @@ const NOT_A_MAPPING: &str = "is not a mapping of keys";
 const ALIAS: &str = "uses a YAML alias, which usher does not expand";
 const TOO_DEEP: &str = "nests deeper than usher reads";
 const COMPLEX_KEY: &str = "has a key that is not a name";
+const TAGGED: &str = "has a YAML tag on a key, list or table, which usher does not read";
 
 /// Whether goose would load a file that was refused for `reason`.
 pub(crate) fn goose_loads(reason: &str) -> bool {
-    [ALIAS, TOO_DEEP, COMPLEX_KEY].contains(&reason)
+    [ALIAS, TOO_DEEP, COMPLEX_KEY, TAGGED].contains(&reason)
 }
 
 /// One value of a file.
@@ -71,6 +72,7 @@ fn node<T: Iterator<Item = char>>(
     match event {
         Event::Scalar(text, style, _, tag) => Ok(Node::Scalar(scalar(text, style, tag.is_some()))),
         Event::Alias(_) => Err(ALIAS),
+        Event::SequenceStart(_, Some(_)) | Event::MappingStart(_, Some(_)) => Err(TAGGED),
         Event::SequenceStart(..) => {
             let mut items = Vec::new();
             loop {
@@ -86,7 +88,8 @@ fn node<T: Iterator<Item = char>>(
             loop {
                 let name = match next(parser)? {
                     Event::MappingEnd => return Ok(Node::Table(table)),
-                    Event::Scalar(text, ..) => text,
+                    Event::Scalar(text, _, _, None) => text,
+                    Event::Scalar(..) => return Err(TAGGED),
                     Event::Alias(_) => return Err(ALIAS),
                     _ => return Err(COMPLEX_KEY),
                 };
