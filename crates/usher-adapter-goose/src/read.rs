@@ -81,6 +81,7 @@ const HOLDS_TABLE: &str = "value not read: the value holds a table";
 const DIFFERS: &str = "value not read: goose may read it differently";
 const REWRITTEN: &str = "goose rewrites its built-in extension entries on load";
 const UNSETTLED: &str = "which provider and model goose uses is not settled";
+const DOUBTFUL: &str = "usher cannot tell whether goose loads this provider entry";
 const SECRETS: &str = "is goose's secrets file; not opened";
 const NAMED_SECRETS: &str = "is named like a secrets file; not opened";
 
@@ -667,7 +668,7 @@ fn child<'a>(table: &'a [(String, Node)], name: &str) -> Option<&'a Node> {
 }
 
 /// The provider, when the files alone settle it: every file goose loads was read, no
-/// variable chooses it, and the deciding key holds a string that may be shown. goose
+/// variable chooses it or replaces the providers table, and the deciding key holds a string that may be shown. goose
 /// looks at `active_provider`, then at the old `GOOSE_PROVIDER` key
 /// (`config/providers.rs` at 250d77de).
 fn settled_provider(
@@ -676,7 +677,7 @@ fn settled_provider(
     listed: &[&SettingsKeyFact],
     unread: bool,
 ) -> Option<String> {
-    let chosen = ["GOOSE_PROVIDER", "ACTIVE_PROVIDER"]
+    let chosen = ["GOOSE_PROVIDER", "ACTIVE_PROVIDER", "PROVIDERS"]
         .iter()
         .any(|variable| variables.contains_key(*variable));
     if unread || chosen {
@@ -691,23 +692,65 @@ fn settled_provider(
     }
 }
 
-/// Whether the merged files give one provider's entry a model.
-fn has_model(layers: &[Layer], owned: &BTreeSet<(Vec<String>, usize)>, provider: &str) -> bool {
-    owned.iter().any(|(unit, rank)| {
-        unit.iter().eq(["providers", provider, "model"])
-            && layers
-                .get(*rank)
-                .and_then(|layer| match child(&layer.table, "providers")? {
-                    Node::Table(entries) => match child(entries, provider)? {
-                        Node::Table(fields) => child(fields, "model"),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .is_some_and(|node| {
-                    !matches!(node, Node::Scalar(Some(Value::String(text))) if text.is_empty())
-                })
-    })
+/// What goose makes of one provider's merged entry.
+#[derive(Clone, Copy)]
+enum Entry {
+    /// goose loads no model from it, so the old `GOOSE_MODEL` key still applies.
+    NoModel,
+    Model,
+    /// goose may drop it, or usher cannot tell what goose reads.
+    Doubtful,
+}
+
+/// The entry as goose would merge it. goose drops a whole entry over one wrong type in
+/// `enabled`, `model` or `configured`, and reads a providers value given as a string as a
+/// table (`config/providers.rs` and `config/base.rs` at 250d77de).
+fn entry(layers: &[Layer], owned: &BTreeSet<(Vec<String>, usize)>, provider: &str) -> Entry {
+    let mut found = Entry::NoModel;
+    for (unit, rank) in owned {
+        let mut names = unit.iter().map(String::as_str);
+        if names.next() != Some("providers") {
+            continue;
+        }
+        let Some(table) = layers
+            .get(*rank)
+            .and_then(|layer| child(&layer.table, "providers"))
+        else {
+            continue;
+        };
+        let Some(name) = names.next() else {
+            if matches!(table, Node::Scalar(None | Some(Value::String(_)))) {
+                return Entry::Doubtful;
+            }
+            continue;
+        };
+        let (true, Node::Table(entries)) = (name == provider, table) else {
+            continue;
+        };
+        let Some(value) = child(entries, provider) else {
+            continue;
+        };
+        let Some(field) = names.next() else {
+            if matches!(value, Node::Scalar(None)) {
+                return Entry::Doubtful;
+            }
+            continue;
+        };
+        let Node::Table(fields) = value else {
+            continue;
+        };
+        match (field, child(fields, field)) {
+            ("enabled" | "configured", Some(Node::Scalar(Some(Value::Bool(_))))) => {}
+            ("model", Some(Node::Scalar(Some(Value::String(text))))) => {
+                if !text.is_empty() {
+                    found = Entry::Model;
+                }
+            }
+            ("enabled" | "model" | "configured", _) => return Entry::Doubtful,
+            _ => {}
+        }
+    }
+    found
 }
 
 /// A file row's status once what the files alone cannot settle is taken into account:
@@ -737,9 +780,14 @@ fn decided(
         };
         (status, Some(note))
     };
-    let set_by_variable = ["GOOSE_PROVIDER", "ACTIVE_PROVIDER", "GOOSE_MODEL"]
-        .iter()
-        .any(|variable| variables.contains_key(*variable));
+    let set_by_variable = [
+        "GOOSE_PROVIDER",
+        "ACTIVE_PROVIDER",
+        "PROVIDERS",
+        "GOOSE_MODEL",
+    ]
+    .iter()
+    .any(|variable| variables.contains_key(*variable));
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
     match names.as_slice() {
         ["GOOSE_PROVIDER" | "GOOSE_MODEL"] if settled.is_none() => with(NotDecided, UNSETTLED),
@@ -750,9 +798,14 @@ fn decided(
         ["GOOSE_PROVIDER"] if highest(layers, "active_provider").is_some() => {
             with(Shadowed, "active_provider decides instead")
         }
-        ["GOOSE_MODEL"] if settled.is_some_and(|name| has_model(layers, owned, name)) => {
-            with(Shadowed, "the active provider's own model decides instead")
+        ["providers", name, "model"] if matches!(entry(layers, owned, name), Entry::Doubtful) => {
+            with(NotDecided, DOUBTFUL)
         }
+        ["GOOSE_MODEL"] => match settled.map(|name| entry(layers, owned, name)) {
+            Some(Entry::Model) => with(Shadowed, "the active provider's own model decides instead"),
+            Some(Entry::Doubtful) => with(NotDecided, DOUBTFUL),
+            Some(Entry::NoModel) | None => (status, note.clone()),
+        },
         ["extensions", name, rest @ ..]
             if status != NotDecided
                 && BUILT_IN_EXTENSIONS.contains(name)
