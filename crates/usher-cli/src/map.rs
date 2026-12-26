@@ -181,6 +181,9 @@ fn not_observed_text(item: &NotObserved) -> String {
         NotObserved::LayerMissingFromStack(name) => {
             format!("{name} is not a layer of the settings stack, so its file gives no map rows")
         }
+        NotObserved::DefaultNotRead(name) => format!(
+            "built-in defaults for {name} are not read; what the harness sets or adds on its own is not shown"
+        ),
         _ => "something else is not observed (a form this build cannot print)".to_string(),
     }
 }

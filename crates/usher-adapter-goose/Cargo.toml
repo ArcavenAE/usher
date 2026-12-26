@@ -9,9 +9,10 @@ publish.workspace = true
 [dependencies]
 usher-core.workspace = true
 usher-knowledge.workspace = true
+serde_json.workspace = true
+yaml-rust2.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 usher-testkit.workspace = true
 
 [lints]

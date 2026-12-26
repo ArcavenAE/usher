@@ -1015,6 +1015,7 @@ dependencies = [
  "usher-core",
  "usher-knowledge",
  "usher-testkit",
+ "yaml-rust2",
 ]
 
 [[package]]

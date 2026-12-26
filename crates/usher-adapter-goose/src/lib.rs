@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod read;
+mod yaml;
 
 pub use read::{GooseEnvironment, map_goose};
 
