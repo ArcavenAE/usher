@@ -127,6 +127,9 @@ pub enum NotObserved {
     SkillsNotRead(String),
     /// Command-line settings and flags at launch.
     CommandLine,
+    /// What the harness sets on its own for the named setting when no file or variable
+    /// states it: its built-in default, or entries it adds itself.
+    DefaultNotRead(String),
     /// The values of the settings `env` object.
     EnvValues,
     /// Managed values held server-side, which may differ from the cache.

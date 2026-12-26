@@ -181,6 +181,9 @@ fn not_observed_text(item: &NotObserved) -> String {
         NotObserved::LayerMissingFromStack(name) => {
             format!("{name} is not a layer of the settings stack, so its file gives no map rows")
         }
+        NotObserved::DefaultNotRead(name) => format!(
+            "built-in defaults for {name} are not read; what the harness sets or adds on its own is not shown"
+        ),
         _ => "something else is not observed (a form this build cannot print)".to_string(),
     }
 }
@@ -219,4 +222,18 @@ fn segments(key: &str) -> Vec<String> {
 /// The stored form of a key path: the JSON array of its segments.
 fn segments_text(segments: &[String]) -> String {
     Value::from(segments.to_vec()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_that_is_not_read_names_its_setting() {
+        assert_eq!(
+            not_observed_text(&NotObserved::DefaultNotRead("GOOSE_MODE".to_string())),
+            "built-in defaults for GOOSE_MODE are not read; what the harness sets or adds on its own is not shown",
+            "the line names the setting whose default is not read"
+        );
+    }
 }

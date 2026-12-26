@@ -445,7 +445,7 @@ So that goose's map is right even though goose has no per-key resolved view (FR-
 **When** usher maps goose
 **Then** it rebuilds the stack in goose's order, with an environment variable for a key beating every file, and marks each reading as rebuilt
 **And** `extensions` and `providers` that merge across layers show provenance per entry
-**And** a key set in the user file and by environment variable reports the environment value in effect and the file value as declared, not in effect
+**And** a key set in the user file and by environment variable reports the environment variable as in effect, by name and without its value, and the file value as declared, not in effect
 
 **Given** the `GOOSE_MODE` default, still untested
 **When** a map depends on it
