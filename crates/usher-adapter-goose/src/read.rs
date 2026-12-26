@@ -54,9 +54,33 @@ const SENSITIVE: &str = "value not read: the key is marked sensitive";
 const NAME_ONLY: &str = "value not read: env and headers entries show by name only";
 const HOLDS_TABLE: &str = "value not read: the value holds a table";
 const SECRETS: &str = "is goose's secrets file; not opened";
+const NAMED_SECRETS: &str = "is named like a secrets file; not opened";
 
 /// The rank of a row that comes from a variable: above every file.
 const ENVIRONMENT: usize = usize::MAX;
+
+/// Why a file was not read, and whether goose would load it all the same. One that goose
+/// loads may override every file below it.
+struct Unread {
+    reason: String,
+    goose_loads: bool,
+}
+
+impl Unread {
+    fn loaded_by_goose(reason: &str) -> Self {
+        Unread {
+            reason: reason.to_string(),
+            goose_loads: true,
+        }
+    }
+
+    fn skipped_by_goose(reason: &str) -> Self {
+        Unread {
+            reason: reason.to_string(),
+            goose_loads: false,
+        }
+    }
+}
 
 /// One file that was read.
 struct Layer {
@@ -96,10 +120,14 @@ pub fn map_goose(
         NotObserved::DefaultNotRead("extensions".to_string()),
     ];
     let mut layers = Vec::new();
+    // The layers under the highest unread file goose loads: how many, and that file.
+    let mut blocked: Option<(usize, PathBuf)> = None;
     for (name, path) in files {
         // goose would resolve it against the folder it starts in, which is not known here.
         let found = if path.is_relative() {
-            Err("is a relative path, so usher cannot place it".to_string())
+            Err(Unread::loaded_by_goose(
+                "is a relative path, so usher cannot place it",
+            ))
         } else {
             read(&path, &secrets)
         };
@@ -107,11 +135,16 @@ pub fn map_goose(
             Ok(Some(table)) => layers.push(Layer { name, path, table }),
             // goose passes over a file that is not there.
             Ok(None) => {}
-            Err(reason) => not_observed.push(NotObserved::FileNotRead {
-                layer: name.to_string(),
-                path,
-                reason,
-            }),
+            Err(unread) => {
+                if unread.goose_loads {
+                    blocked = Some((layers.len(), path.clone()));
+                }
+                not_observed.push(NotObserved::FileNotRead {
+                    layer: name.to_string(),
+                    path,
+                    reason: unread.reason,
+                });
+            }
         }
     }
 
@@ -133,18 +166,34 @@ pub fn map_goose(
             let top = path.first().map(String::as_str).unwrap_or_default();
             let overridden = variables.contains_key(&top.to_uppercase())
                 || overrides.iter().any(|over| over.key == key);
-            let in_effect = (1..=path.len()).any(|end| {
-                path.get(..end)
-                    .is_some_and(|prefix| owned.contains(&(prefix.to_vec(), rank)))
-            });
-            let (value, note) = match shown(&path, node, &listed) {
+            let in_effect = if merged_empty_table(&path, node) {
+                !replaced_above(&layers, &path, rank)
+            } else {
+                (1..=path.len()).any(|end| {
+                    path.get(..end)
+                        .is_some_and(|prefix| owned.contains(&(prefix.to_vec(), rank)))
+                })
+            };
+            let (mut value, mut note) = match shown(&path, node, &listed) {
                 Ok(value) => (Some(value), None),
                 Err(why) => (None, Some(why.to_string())),
             };
+            let above = blocked
+                .as_ref()
+                .filter(|(below, _)| rank < *below)
+                .map(|(_, path)| path);
             let status = if overridden {
                 ReadingStatus::OverriddenByEnvironment
             } else if !in_effect {
                 ReadingStatus::Shadowed
+            } else if let Some(unread) = above {
+                let why = format!("{} was not read and may override this", unread.display());
+                note = Some(match note {
+                    Some(note) => format!("{note}; {why}"),
+                    None => why,
+                });
+                value = None;
+                ReadingStatus::NotDecided
             } else if value.is_none() {
                 ReadingStatus::ValueNotRead
             } else {
@@ -235,22 +284,30 @@ fn same_file(one: &fs::Metadata, other: &Path) -> bool {
 }
 
 /// The top-level table of one file, `None` when there is no file, or why it was not read.
-fn read(path: &Path, secrets: &Path) -> Result<Option<Vec<(String, Node)>>, String> {
-    let cannot = |why: io::Error| format!("cannot be read: {}", why.kind());
+fn read(path: &Path, secrets: &Path) -> Result<Option<Vec<(String, Node)>>, Unread> {
+    // goose runs as the same user, so what cannot be read here it cannot read either.
+    let cannot =
+        |why: io::Error| Unread::skipped_by_goose(&format!("cannot be read: {}", why.kind()));
     let found = match fs::metadata(path) {
         Ok(found) => found,
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(why) => return Err(cannot(why)),
     };
-    let named_secrets = path
+    if same_file(&found, secrets) {
+        return Err(Unread::loaded_by_goose(SECRETS));
+    }
+    if path
         .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(SECRETS_FILE));
-    if named_secrets || same_file(&found, secrets) {
-        return Err(SECRETS.to_string());
+        .is_some_and(|name| name.eq_ignore_ascii_case(SECRETS_FILE))
+    {
+        return Err(Unread::loaded_by_goose(NAMED_SECRETS));
     }
     // Checked before the open, so a pipe cannot hold the reader.
     if !found.is_file() {
-        return Err("is not a regular file".to_string());
+        return Err(Unread {
+            reason: "is not a regular file".to_string(),
+            goose_loads: !found.is_dir(),
+        });
     }
     let mut bytes = Vec::new();
     File::open(path)
@@ -259,10 +316,38 @@ fn read(path: &Path, secrets: &Path) -> Result<Option<Vec<(String, Node)>>, Stri
         .read_to_end(&mut bytes)
         .map_err(cannot)?;
     if bytes.len() as u64 > FILE_LIMIT {
-        return Err("is larger than 1 MiB".to_string());
+        return Err(Unread::loaded_by_goose("is larger than 1 MiB"));
     }
-    let text = String::from_utf8(bytes).map_err(|_| "is not UTF-8 text".to_string())?;
-    yaml::parse(&text).map(Some).map_err(str::to_string)
+    let text =
+        String::from_utf8(bytes).map_err(|_| Unread::skipped_by_goose("is not UTF-8 text"))?;
+    yaml::parse(&text).map(Some).map_err(|reason| Unread {
+        reason: reason.to_string(),
+        goose_loads: yaml::goose_loads(reason),
+    })
+}
+
+/// Whether a leaf is an empty table that goose merges into rather than replaces with.
+fn merged_empty_table(path: &[String], node: &Node) -> bool {
+    matches!(node, Node::Table(table) if table.is_empty())
+        && path.len() <= 2
+        && path
+            .first()
+            .is_some_and(|top| MERGED.contains(&top.as_str()))
+}
+
+/// Whether a higher file puts something other than a table on the way to `path`.
+fn replaced_above(layers: &[Layer], path: &[String], rank: usize) -> bool {
+    layers.iter().skip(rank + 1).any(|layer| {
+        let mut table = &layer.table;
+        for segment in path {
+            match table.iter().find(|(name, _)| name == segment) {
+                Some((_, Node::Table(inner))) => table = inner,
+                Some(_) => return true,
+                None => break,
+            }
+        }
+        false
+    })
 }
 
 /// Every value of a file that is not a table with entries, with its key path.

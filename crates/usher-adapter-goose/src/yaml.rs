@@ -14,6 +14,12 @@ const INVALID: &str = "is not valid YAML";
 const NOT_A_MAPPING: &str = "is not a mapping of keys";
 const ALIAS: &str = "uses a YAML alias, which usher does not expand";
 const TOO_DEEP: &str = "nests deeper than usher reads";
+const COMPLEX_KEY: &str = "has a key that is not a name";
+
+/// Whether goose would load a file that was refused for `reason`.
+pub(crate) fn goose_loads(reason: &str) -> bool {
+    [ALIAS, TOO_DEEP, COMPLEX_KEY].contains(&reason)
+}
 
 /// One value of a file.
 pub(crate) enum Node {
@@ -81,7 +87,7 @@ fn node<T: Iterator<Item = char>>(
                     Event::MappingEnd => return Ok(Node::Table(table)),
                     Event::Scalar(text, ..) => text,
                     Event::Alias(_) => return Err(ALIAS),
-                    _ => return Err("has a key that is not a name"),
+                    _ => return Err(COMPLEX_KEY),
                 };
                 // goose's parser refuses a repeated key, so goose skips such a file.
                 if !names.insert(name.clone()) {
