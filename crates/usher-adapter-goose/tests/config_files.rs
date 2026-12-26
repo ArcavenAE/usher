@@ -522,8 +522,9 @@ fn the_mode_default_is_listed_as_not_observed() {
         rows(&map, "GOOSE_MODE").is_empty(),
         "no reading states a mode nothing set"
     );
+    let mode_default = NotObserved::DefaultNotRead("GOOSE_MODE".to_string());
     assert!(
-        format!("{:?}", map.not_observed).contains("GOOSE_MODE"),
+        map.not_observed.contains(&mode_default),
         "the unset mode is listed as not observed"
     );
 
@@ -534,8 +535,24 @@ fn the_mode_default_is_listed_as_not_observed() {
         vec![("user", InEffect, Some(json!("approve")))]
     );
     assert!(
-        !format!("{:?}", map.not_observed).contains("GOOSE_MODE"),
+        !map.not_observed.contains(&mode_default),
         "a set mode does not depend on the default"
+    );
+}
+
+#[test]
+fn built_in_extension_entries_are_listed_as_not_observed() {
+    let fixture = Fixture::new();
+    let built_in = NotObserved::DefaultNotRead("extensions".to_string());
+    assert!(
+        fixture.map().not_observed.contains(&built_in),
+        "goose adds its own extension entries, so an empty list is not the whole list"
+    );
+
+    fixture.user("extensions:\n  fx-one:\n    enabled: true\n");
+    assert!(
+        fixture.map().not_observed.contains(&built_in),
+        "entries from a file do not make the list whole"
     );
 }
 

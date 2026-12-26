@@ -220,3 +220,16 @@ fn segments(key: &str) -> Vec<String> {
 fn segments_text(segments: &[String]) -> String {
     Value::from(segments.to_vec()).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_that_is_not_read_names_its_setting() {
+        assert_eq!(
+            not_observed_text(&NotObserved::DefaultNotRead("GOOSE_MODE".to_string())),
+            "built-in defaults for GOOSE_MODE are not read; what the harness sets or adds on its own is not shown"
+        );
+    }
+}
