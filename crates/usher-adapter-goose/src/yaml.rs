@@ -1,8 +1,8 @@
 //! A config file as a tree, built from parser events so that an alias is refused instead
 //! of expanded. No reason quotes the file.
 
+use serde_json::Value;
 use yaml_rust2::{
-    Yaml,
     parser::{Event, Parser},
     scanner::TScalarStyle,
 };
@@ -23,7 +23,8 @@ pub(crate) fn goose_loads(reason: &str) -> bool {
 
 /// One value of a file.
 pub(crate) enum Node {
-    Scalar(serde_json::Value),
+    /// `None` where goose may read the text differently.
+    Scalar(Option<Value>),
     List(Vec<Node>),
     Table(Vec<(String, Node)>),
 }
@@ -44,7 +45,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<(String, Node)>, &'static str> {
                 }
                 return match root {
                     Node::Table(table) => Ok(table),
-                    Node::Scalar(serde_json::Value::Null) => Ok(Vec::new()),
+                    Node::Scalar(Some(Value::Null)) => Ok(Vec::new()),
                     _ => Err(NOT_A_MAPPING),
                 };
             }
@@ -68,7 +69,7 @@ fn node<T: Iterator<Item = char>>(
         return Err(TOO_DEEP);
     }
     match event {
-        Event::Scalar(text, style, ..) => Ok(Node::Scalar(scalar(text, style))),
+        Event::Scalar(text, style, _, tag) => Ok(Node::Scalar(scalar(text, style, tag.is_some()))),
         Event::Alias(_) => Err(ALIAS),
         Event::SequenceStart(..) => {
             let mut items = Vec::new();
@@ -101,19 +102,50 @@ fn node<T: Iterator<Item = char>>(
     }
 }
 
-/// A plain scalar takes its YAML type; a quoted or block scalar is text.
-fn scalar(text: String, style: TScalarStyle) -> serde_json::Value {
+/// The value goose would read, or `None` where its parser may type the text another way.
+/// A quoted or block scalar is text. A plain one is shown only in the forms every YAML
+/// reader agrees on: null, the two booleans, a decimal integer without a leading zero, a
+/// short decimal fraction, and text that does not look like a number.
+fn scalar(text: String, style: TScalarStyle, tagged: bool) -> Option<Value> {
+    if tagged {
+        return None;
+    }
     if style != TScalarStyle::Plain {
-        return serde_json::Value::String(text);
+        return Some(Value::String(text));
     }
-    match Yaml::from_str(&text) {
-        Yaml::Null => serde_json::Value::Null,
-        Yaml::Boolean(value) => value.into(),
-        Yaml::Integer(value) => value.into(),
-        real @ Yaml::Real(_) => real
-            .as_f64()
+    match text.as_str() {
+        "" | "~" | "null" | "Null" | "NULL" => return Some(Value::Null),
+        "true" | "True" | "TRUE" => return Some(Value::Bool(true)),
+        "false" | "False" | "FALSE" => return Some(Value::Bool(false)),
+        _ => {}
+    }
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let whole = |part: &str| digits(part) && (part == "0" || !part.starts_with('0'));
+    let unsigned = text.strip_prefix('-').unwrap_or(&text);
+    if whole(unsigned) {
+        return text
+            .parse::<i64>()
+            .map(Value::from)
+            .or_else(|_| text.parse::<u64>().map(Value::from))
+            .ok();
+    }
+    if let Some((left, right)) = unsigned.split_once('.')
+        && whole(left)
+        && digits(right)
+        && left.len() + right.len() <= 15
+    {
+        return text
+            .parse::<f64>()
+            .ok()
             .and_then(serde_json::Number::from_f64)
-            .map_or(serde_json::Value::String(text), serde_json::Value::Number),
-        _ => serde_json::Value::String(text),
+            .map(Value::Number);
     }
+    // Anything else that a reader could take for a number.
+    let body = text.trim_start_matches(['+', '-']).to_ascii_lowercase();
+    let radix = ["0x", "0o", "0b"].iter().any(|p| body.starts_with(p));
+    let special = matches!(body.as_str(), ".inf" | ".nan");
+    let numeric = body.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && (body.replace('_', "").parse::<f64>().is_ok()
+            || body.bytes().all(|b| b.is_ascii_digit() || b == b'_'));
+    (!radix && !special && !numeric).then_some(Value::String(text))
 }
