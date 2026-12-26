@@ -1008,6 +1008,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "usher-adapter-goose"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "usher-core",
+ "usher-knowledge",
+ "usher-testkit",
+]
+
+[[package]]
 name = "usher-cli"
 version = "0.0.0"
 dependencies = [

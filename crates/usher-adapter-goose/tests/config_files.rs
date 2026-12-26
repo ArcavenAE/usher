@@ -1,0 +1,595 @@
+//! Story 1.11: goose's settings map rebuilt from its config files and the environment.
+//! Every file and variable here is made up and lives in a scratch home. Public API.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use serde_json::{Value, json};
+use usher_adapter_goose::{GooseEnvironment, HARNESS, map_goose};
+use usher_core::{NotObserved, ReadingMethod, ReadingStatus, SettingsMap};
+use usher_knowledge::KnowledgeFile;
+use usher_testkit::ScratchHome;
+
+use ReadingStatus::{InEffect, OverriddenByEnvironment, Shadowed, ValueNotRead};
+
+const VERSION: &str = "1.57.0";
+
+type Row = (&'static str, ReadingStatus, Option<Value>);
+
+fn knowledge() -> KnowledgeFile {
+    let keys = [
+        ("fx-turns", "GOOSE_MAX_TURNS", false),
+        ("fx-mode", "GOOSE_MODE", false),
+        ("fx-active", "active_provider", false),
+        ("fx-model-a", "providers.fx-a.model", false),
+        ("fx-model-b", "providers.fx-b.model", false),
+        ("fx-enabled", "extensions.fx-one.enabled", false),
+        ("fx-type", "extensions.fx-one.type", false),
+        ("fx-table-a", "fx_table.a", false),
+        ("fx-table-b", "fx_table.b", false),
+        ("fx-sensitive", "fx_sensitive", true),
+    ];
+    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    for (id, key, sensitive) in keys {
+        text.push_str(&format!(
+            r#"
+[[item]]
+id = "goose.{id}"
+harness = "goose"
+layer = "fast"
+class = "settings-keys"
+versions = ">=1.57.0, <2.0.0"
+summary = "A fixture key."
+reference = {{ kind = "vendor-docs", locator = "https://example.test/docs/{id}" }}
+last_verified = 2026-11-20
+settings_key = {{ key = "{key}", merge = "scalar", sensitive = {sensitive}, scopes = ["any"] }}
+"#
+        ));
+    }
+    KnowledgeFile::parse(&text).expect("the fixture knowledge parses")
+}
+
+/// A scratch home with a system file, additional files and a user file.
+struct Fixture {
+    scratch: ScratchHome,
+    environment: GooseEnvironment,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let scratch = ScratchHome::new().expect("a scratch home");
+        let mut environment = GooseEnvironment {
+            system_file: scratch.root().join("etc-goose/config.yaml"),
+            ..GooseEnvironment::default()
+        };
+        environment
+            .variables
+            .insert("HOME".to_string(), text(scratch.home()));
+        Fixture {
+            scratch,
+            environment,
+        }
+    }
+
+    fn set(&mut self, name: &str, value: &str) {
+        self.environment
+            .variables
+            .insert(name.to_string(), value.to_string());
+    }
+
+    fn user_file(&self) -> PathBuf {
+        self.scratch.home().join(".config/goose/config.yaml")
+    }
+
+    fn system(&self, yaml: &str) {
+        write(&self.environment.system_file, yaml);
+    }
+
+    fn user(&self, yaml: &str) {
+        write(&self.user_file(), yaml);
+    }
+
+    /// Writes additional files and names them, in order, in the variable goose reads.
+    fn additional(&mut self, files: &[(&str, &str)]) -> Vec<PathBuf> {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .map(|(name, yaml)| {
+                let path = self.scratch.root().join(name);
+                write(&path, yaml);
+                path
+            })
+            .collect();
+        let joined: Vec<String> = paths.iter().map(|path| text(path)).collect();
+        self.set("GOOSE_ADDITIONAL_CONFIG_FILES", &joined.join(":"));
+        paths
+    }
+
+    fn map(&self) -> SettingsMap {
+        map_goose(&knowledge(), VERSION, &self.environment).expect("the environment maps")
+    }
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+    fs::write(path, content).expect("the file");
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().expect("a UTF-8 scratch path").to_string()
+}
+
+/// The readings of one key in the order the map lists them: highest layer first.
+fn rows(map: &SettingsMap, key: &str) -> Vec<Row> {
+    map.readings
+        .iter()
+        .filter(|reading| reading.key == key)
+        .map(|reading| {
+            let layer = match reading.layer.as_str() {
+                "environment" => "environment",
+                "user" => "user",
+                "additional" => "additional",
+                "system" => "system",
+                _ => "an unknown layer",
+            };
+            (layer, reading.status, reading.value.clone())
+        })
+        .collect()
+}
+
+fn sources(map: &SettingsMap, key: &str) -> Vec<PathBuf> {
+    map.readings
+        .iter()
+        .filter(|reading| reading.key == key)
+        .map(|reading| reading.source_path.clone())
+        .collect()
+}
+
+fn assert_never_shown(map: &SettingsMap, made_up: &[&str]) {
+    let shown = format!("{map:?}");
+    for value in made_up {
+        assert!(!shown.contains(value), "the map shows {value}");
+    }
+}
+
+#[test]
+fn files_stack_system_then_additional_then_user() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\nactive_provider: from-system\n");
+    let added = fixture.additional(&[
+        (
+            "first.yaml",
+            "GOOSE_MAX_TURNS: 2\nactive_provider: from-first\n",
+        ),
+        (
+            "second.yaml",
+            "GOOSE_MAX_TURNS: 3\nactive_provider: from-second\n",
+        ),
+    ]);
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_MAX_TURNS"),
+        vec![
+            ("user", InEffect, Some(json!(4))),
+            ("additional", Shadowed, Some(json!(3))),
+            ("additional", Shadowed, Some(json!(2))),
+            ("system", Shadowed, Some(json!(1))),
+        ],
+        "the user file beats the additional files, which beat the system file"
+    );
+    assert_eq!(
+        sources(&map, "GOOSE_MAX_TURNS"),
+        vec![
+            fixture.user_file(),
+            added[1].clone(),
+            added[0].clone(),
+            fixture.environment.system_file.clone(),
+        ],
+        "each reading names its file, a later additional file above an earlier one"
+    );
+    assert_eq!(
+        rows(&map, "active_provider"),
+        vec![
+            ("additional", InEffect, Some(json!("from-second"))),
+            ("additional", Shadowed, Some(json!("from-first"))),
+            ("system", Shadowed, Some(json!("from-system"))),
+        ],
+        "the last additional file wins when the user file is silent"
+    );
+    assert!(
+        map.readings
+            .iter()
+            .all(|reading| reading.method == ReadingMethod::Rebuilt),
+        "every reading is marked rebuilt"
+    );
+    assert_eq!(map.harness, HARNESS);
+    assert_eq!(map.harness_version.as_deref(), Some(VERSION));
+    assert!(
+        map.not_observed.contains(&NotObserved::CommandLine),
+        "flags and in-session commands are named as not observed"
+    );
+}
+
+#[test]
+fn an_environment_variable_beats_every_file() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    fixture.set("GOOSE_MAX_TURNS", "25");
+
+    assert_eq!(
+        rows(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![
+            ("environment", InEffect, Some(json!(25))),
+            ("user", OverriddenByEnvironment, Some(json!(4))),
+            ("system", OverriddenByEnvironment, Some(json!(1))),
+        ],
+        "the environment value is in effect; each file value stays declared"
+    );
+}
+
+#[test]
+fn a_lower_case_key_is_overridden_by_its_upper_case_variable() {
+    let mut fixture = Fixture::new();
+    fixture.user("fx_sensitive: made-up-file\nactive_provider: from-file\n");
+    fixture.set("ACTIVE_PROVIDER", "from-environment");
+    fixture.set("FX_SENSITIVE", "made-up-variable");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "active_provider"),
+        vec![
+            ("environment", InEffect, Some(json!("from-environment"))),
+            ("user", OverriddenByEnvironment, Some(json!("from-file"))),
+        ],
+        "goose looks a key up by its upper-cased name before the files"
+    );
+    assert_eq!(
+        rows(&map, "fx_sensitive"),
+        vec![
+            ("environment", ValueNotRead, None),
+            ("user", OverriddenByEnvironment, None),
+        ],
+        "a sensitive key shows no value from either place"
+    );
+    assert_never_shown(&map, &["made-up-file", "made-up-variable"]);
+}
+
+#[test]
+fn the_provider_variable_overrides_the_active_provider() {
+    let mut fixture = Fixture::new();
+    fixture.user("active_provider: fx-a\n");
+    fixture.set("GOOSE_PROVIDER", "fx-b");
+
+    assert_eq!(
+        rows(&fixture.map(), "active_provider"),
+        vec![("user", OverriddenByEnvironment, Some(json!("fx-a")))],
+        "GOOSE_PROVIDER wins over the active_provider key"
+    );
+}
+
+#[test]
+fn the_model_variable_overrides_only_the_active_providers_model() {
+    let mut fixture = Fixture::new();
+    fixture.user(
+        "active_provider: fx-a\nproviders:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n",
+    );
+    fixture.set("GOOSE_MODEL", "model-from-environment");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "providers.fx-a.model"),
+        vec![("user", OverriddenByEnvironment, Some(json!("model-a")))],
+        "GOOSE_MODEL wins over the active provider's model"
+    );
+    assert_eq!(
+        rows(&map, "providers.fx-b.model"),
+        vec![("user", InEffect, Some(json!("model-b")))],
+        "another provider's model is left alone"
+    );
+}
+
+#[test]
+fn extensions_and_providers_merge_per_entry_and_field() {
+    let fixture = Fixture::new();
+    fixture.system(
+        "extensions:\n  fx-one:\n    enabled: false\n    type: stdio\n    envs:\n      FX_LOW: made-up-low\n  fx-two:\n    enabled: true\nproviders:\n  fx-a:\n    model: model-a\n",
+    );
+    fixture.user(
+        "extensions:\n  fx-one:\n    enabled: true\n    envs:\n      FX_HIGH: made-up-high\nproviders:\n  fx-b:\n    model: model-b\n",
+    );
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "extensions.fx-one.enabled"),
+        vec![
+            ("user", InEffect, Some(json!(true))),
+            ("system", Shadowed, Some(json!(false))),
+        ],
+        "a higher layer overrides the field it sets"
+    );
+    assert_eq!(
+        rows(&map, "extensions.fx-one.type"),
+        vec![("system", InEffect, Some(json!("stdio")))],
+        "a field the higher layer leaves out is kept"
+    );
+    assert_eq!(
+        rows(&map, "extensions.fx-two.enabled"),
+        vec![("system", ValueNotRead, None)],
+        "an entry only the lower layer has is kept"
+    );
+    assert_eq!(
+        rows(&map, "providers.fx-a.model"),
+        vec![("system", InEffect, Some(json!("model-a")))],
+        "providers merge per entry"
+    );
+    assert_eq!(
+        rows(&map, "providers.fx-b.model"),
+        vec![("user", InEffect, Some(json!("model-b")))],
+        "providers merge per entry"
+    );
+    assert_eq!(
+        rows(&map, "extensions.fx-one.envs.FX_LOW"),
+        vec![("system", Shadowed, None)],
+        "a field inside an entry is replaced whole"
+    );
+    assert_eq!(
+        rows(&map, "extensions.fx-one.envs.FX_HIGH"),
+        vec![("user", ValueNotRead, None)],
+        "an extension's envs show by name only"
+    );
+    assert_never_shown(&map, &["made-up-low", "made-up-high"]);
+}
+
+#[test]
+fn other_top_level_keys_are_replaced_whole() {
+    let fixture = Fixture::new();
+    fixture.system("fx_table:\n  a: 1\n  b: 2\n");
+    fixture.user("fx_table:\n  a: 9\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "fx_table.a"),
+        vec![
+            ("user", InEffect, Some(json!(9))),
+            ("system", Shadowed, Some(json!(1))),
+        ],
+    );
+    assert_eq!(
+        rows(&map, "fx_table.b"),
+        vec![("system", Shadowed, Some(json!(2)))],
+        "a key the higher table leaves out is gone, not merged"
+    );
+}
+
+#[test]
+fn unlisted_keys_env_and_headers_show_by_name_only() {
+    let fixture = Fixture::new();
+    fixture.user(
+        "fx_unlisted: made-up-unlisted\nfx_sensitive: made-up-sensitive\nextensions:\n  fx-one:\n    env:\n      FX_TOKEN: made-up-env-entry\n    headers:\n      Authorization: made-up-header\n",
+    );
+    let map = fixture.map();
+
+    for key in [
+        "fx_unlisted",
+        "fx_sensitive",
+        "extensions.fx-one.env.FX_TOKEN",
+        "extensions.fx-one.headers.Authorization",
+    ] {
+        assert_eq!(
+            rows(&map, key),
+            vec![("user", ValueNotRead, None)],
+            "{key} is reported by name only"
+        );
+    }
+    assert_never_shown(
+        &map,
+        &[
+            "made-up-unlisted",
+            "made-up-sensitive",
+            "made-up-env-entry",
+            "made-up-header",
+        ],
+    );
+}
+
+#[test]
+fn variables_and_secret_files_give_up_no_value() {
+    let mut fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    write(
+        &fixture.user_file().with_file_name("secrets.yaml"),
+        "FX_STORED_KEY: made-up-stored\n",
+    );
+    fixture.set("GOOSE_UNLISTED_SETTING", "made-up-goose-variable");
+    fixture.set("OPENAI_API_KEY", "made-up-provider-key");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_UNLISTED_SETTING"),
+        vec![("environment", ValueNotRead, None)],
+        "a goose variable outside the list is reported by name only"
+    );
+    assert!(
+        rows(&map, "FX_STORED_KEY").is_empty(),
+        "secrets.yaml is never a layer"
+    );
+    assert_never_shown(
+        &map,
+        &[
+            "made-up-stored",
+            "made-up-goose-variable",
+            "made-up-provider-key",
+        ],
+    );
+}
+
+#[test]
+fn an_absolute_path_root_moves_the_user_file() {
+    let mut fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 1\n");
+    let root = fixture.scratch.goose_path_root().to_path_buf();
+    write(&root.join("config/config.yaml"), "GOOSE_MAX_TURNS: 7\n");
+    fixture.set("GOOSE_PATH_ROOT", &text(&root));
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_MAX_TURNS"),
+        vec![("user", InEffect, Some(json!(7)))],
+    );
+    assert_eq!(
+        sources(&map, "GOOSE_MAX_TURNS"),
+        vec![root.join("config/config.yaml")]
+    );
+}
+
+#[test]
+fn a_relative_path_root_is_ignored() {
+    let mut fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 1\n");
+    fixture.set("GOOSE_PATH_ROOT", "relative/root");
+    let map = fixture.map();
+
+    assert_eq!(
+        sources(&map, "GOOSE_MAX_TURNS"),
+        vec![fixture.user_file()],
+        "goose uses GOOSE_PATH_ROOT only when it is absolute"
+    );
+}
+
+#[test]
+fn xdg_config_home_moves_the_user_file_only_when_absolute() {
+    let mut fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 1\n");
+    let xdg = fixture.scratch.root().join("xdg");
+    write(&xdg.join("goose/config.yaml"), "GOOSE_MAX_TURNS: 8\n");
+    fixture.set("XDG_CONFIG_HOME", &text(&xdg));
+    assert_eq!(
+        sources(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![xdg.join("goose/config.yaml")],
+        "an absolute XDG_CONFIG_HOME moves the user file"
+    );
+
+    fixture.set("XDG_CONFIG_HOME", "relative/xdg");
+    assert_eq!(
+        sources(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![fixture.user_file()],
+        "a relative XDG_CONFIG_HOME is ignored"
+    );
+}
+
+#[test]
+fn a_malformed_file_is_skipped_and_named_and_the_rest_is_mapped() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    let added = fixture.additional(&[
+        ("broken.yaml", "key: [made-up-broken\n"),
+        ("list.yaml", "- made-up-listed\n"),
+    ]);
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_MAX_TURNS"),
+        vec![
+            ("user", InEffect, Some(json!(4))),
+            ("system", Shadowed, Some(json!(1))),
+        ],
+        "goose skips a malformed file and keeps the others"
+    );
+    let unread: Vec<PathBuf> = map
+        .not_observed
+        .iter()
+        .filter_map(|item| match item {
+            NotObserved::FileNotRead { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unread, added, "each skipped file is named");
+    assert_never_shown(&map, &["made-up-broken", "made-up-listed"]);
+}
+
+#[test]
+fn the_mode_default_is_listed_as_not_observed() {
+    let fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let map = fixture.map();
+    assert!(
+        rows(&map, "GOOSE_MODE").is_empty(),
+        "no reading states a mode nothing set"
+    );
+    assert!(
+        format!("{:?}", map.not_observed).contains("GOOSE_MODE"),
+        "the unset mode is listed as not observed"
+    );
+
+    fixture.user("GOOSE_MODE: approve\n");
+    let map = fixture.map();
+    assert_eq!(
+        rows(&map, "GOOSE_MODE"),
+        vec![("user", InEffect, Some(json!("approve")))]
+    );
+    assert!(
+        !format!("{:?}", map.not_observed).contains("GOOSE_MODE"),
+        "a set mode does not depend on the default"
+    );
+}
+
+#[test]
+fn a_version_knowledge_does_not_cover_shows_no_value() {
+    let fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let map = map_goose(&knowledge(), "0.9.0", &fixture.environment).expect("the environment maps");
+
+    assert_eq!(
+        rows(&map, "GOOSE_MAX_TURNS"),
+        vec![("user", ValueNotRead, None)],
+    );
+}
+
+/// Every entry under `root` with its size, mode and change time.
+fn snapshot(root: &Path) -> Vec<(PathBuf, u64, u32, i64, i64, Option<SystemTime>)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            let meta = fs::symlink_metadata(&path).expect("metadata");
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.push((
+                path,
+                meta.len(),
+                meta.mode(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.modified().ok(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn observing_changes_nothing() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    fixture.additional(&[("added.yaml", "GOOSE_MAX_TURNS: 2\n")]);
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let before = snapshot(fixture.scratch.root());
+    let map = fixture.map();
+
+    assert_eq!(rows(&map, "GOOSE_MAX_TURNS").len(), 3, "all files are read");
+    assert_eq!(
+        snapshot(fixture.scratch.root()),
+        before,
+        "nothing is created, written or touched"
+    );
+}

@@ -4,6 +4,7 @@ members = [
     "crates/usher",
     "crates/usher-adapter-claude-code",
     "crates/usher-adapter-codex",
+    "crates/usher-adapter-goose",
     "crates/usher-cli",
     "crates/usher-core",
     "crates/usher-egress",

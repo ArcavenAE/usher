@@ -1,0 +1,18 @@
+[package]
+name = "usher-adapter-goose"
+description = "The goose adapter: rebuilds goose's settings map from its files and the environment."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+usher-core.workspace = true
+usher-knowledge.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+usher-testkit.workspace = true
+
+[lints]
+workspace = true
