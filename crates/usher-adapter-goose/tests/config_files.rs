@@ -31,6 +31,14 @@ fn knowledge() -> KnowledgeFile {
         ("fx-table-a", "fx_table.a", false),
         ("fx-table-b", "fx_table.b", false),
         ("fx-sensitive", "fx_sensitive", true),
+        // Listed on purpose: `env`, `envs` and `headers` entries stay name only anyway.
+        ("fx-env", "extensions.fx-one.env.FX_TOKEN", false),
+        ("fx-envs", "extensions.fx-one.envs.FX_TOKEN", false),
+        (
+            "fx-header",
+            "extensions.fx-one.headers.Authorization",
+            false,
+        ),
     ];
     let mut text = String::from("schema_version = 6\nsequence = 30\n");
     for (id, key, sensitive) in keys {
@@ -147,6 +155,33 @@ fn sources(map: &SettingsMap, key: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+fn notes<'a>(map: &'a SettingsMap, key: &str, layer: &str) -> Vec<Option<&'a str>> {
+    map.readings
+        .iter()
+        .filter(|reading| reading.key == key && reading.layer == layer)
+        .map(|reading| reading.note.as_deref())
+        .collect()
+}
+
+/// What an environment row says: which variable set it, and that its value is withheld.
+fn present(variable: &str) -> String {
+    format!("{variable} present; its value is not shown")
+}
+
+fn unread_files(map: &SettingsMap) -> Vec<(String, PathBuf, String)> {
+    map.not_observed
+        .iter()
+        .filter_map(|item| match item {
+            NotObserved::FileNotRead {
+                layer,
+                path,
+                reason,
+            } => Some((layer.clone(), path.clone(), reason.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn assert_never_shown(map: &SettingsMap, made_up: &[&str]) {
     let shown = format!("{map:?}");
     for value in made_up {
@@ -220,15 +255,27 @@ fn an_environment_variable_beats_every_file() {
     fixture.system("GOOSE_MAX_TURNS: 1\n");
     fixture.user("GOOSE_MAX_TURNS: 4\n");
     fixture.set("GOOSE_MAX_TURNS", "25");
+    let map = fixture.map();
 
     assert_eq!(
-        rows(&fixture.map(), "GOOSE_MAX_TURNS"),
+        rows(&map, "GOOSE_MAX_TURNS"),
         vec![
-            ("environment", InEffect, Some(json!(25))),
+            ("environment", InEffect, None),
             ("user", OverriddenByEnvironment, Some(json!(4))),
             ("system", OverriddenByEnvironment, Some(json!(1))),
         ],
-        "the environment value is in effect; each file value stays declared"
+        "the variable is in effect without its value; each file value stays declared"
+    );
+    assert_eq!(
+        notes(&map, "GOOSE_MAX_TURNS", "environment"),
+        vec![Some(present("GOOSE_MAX_TURNS").as_str())],
+        "the row names the variable that set it"
+    );
+    assert!(
+        map.readings
+            .iter()
+            .all(|reading| reading.method == ReadingMethod::Rebuilt),
+        "environment readings are marked rebuilt too"
     );
 }
 
@@ -236,27 +283,39 @@ fn an_environment_variable_beats_every_file() {
 fn a_lower_case_key_is_overridden_by_its_upper_case_variable() {
     let mut fixture = Fixture::new();
     fixture.user("fx_sensitive: made-up-file\nactive_provider: from-file\n");
-    fixture.set("ACTIVE_PROVIDER", "from-environment");
+    fixture.set("ACTIVE_PROVIDER", "made-up-from-environment");
     fixture.set("FX_SENSITIVE", "made-up-variable");
     let map = fixture.map();
 
     assert_eq!(
         rows(&map, "active_provider"),
         vec![
-            ("environment", InEffect, Some(json!("from-environment"))),
+            ("environment", InEffect, None),
             ("user", OverriddenByEnvironment, Some(json!("from-file"))),
         ],
         "goose looks a key up by its upper-cased name before the files"
     );
     assert_eq!(
+        notes(&map, "active_provider", "environment"),
+        vec![Some(present("ACTIVE_PROVIDER").as_str())],
+        "the row names the variable that set it"
+    );
+    assert_eq!(
         rows(&map, "fx_sensitive"),
         vec![
-            ("environment", ValueNotRead, None),
+            ("environment", InEffect, None),
             ("user", OverriddenByEnvironment, None),
         ],
         "a sensitive key shows no value from either place"
     );
-    assert_never_shown(&map, &["made-up-file", "made-up-variable"]);
+    assert_never_shown(
+        &map,
+        &[
+            "made-up-file",
+            "made-up-variable",
+            "made-up-from-environment",
+        ],
+    );
 }
 
 #[test]
@@ -264,11 +323,36 @@ fn the_provider_variable_overrides_the_active_provider() {
     let mut fixture = Fixture::new();
     fixture.user("active_provider: fx-a\n");
     fixture.set("GOOSE_PROVIDER", "fx-b");
+    let map = fixture.map();
 
     assert_eq!(
-        rows(&fixture.map(), "active_provider"),
-        vec![("user", OverriddenByEnvironment, Some(json!("fx-a")))],
-        "GOOSE_PROVIDER wins over the active_provider key"
+        rows(&map, "active_provider"),
+        vec![
+            ("environment", InEffect, None),
+            ("user", OverriddenByEnvironment, Some(json!("fx-a"))),
+        ],
+        "GOOSE_PROVIDER decides the active_provider setting"
+    );
+    assert_eq!(
+        notes(&map, "active_provider", "environment"),
+        vec![Some(present("GOOSE_PROVIDER").as_str())],
+        "the row names the variable that set it"
+    );
+
+    // goose reads GOOSE_PROVIDER before it looks up `active_provider` at all
+    // (crates/goose/src/config/providers.rs, `get_active_provider`, at 250d77de).
+    fixture.set("ACTIVE_PROVIDER", "fx-c");
+    let map = fixture.map();
+    let deciding: Vec<Option<&str>> = map
+        .readings
+        .iter()
+        .filter(|reading| reading.key == "active_provider" && reading.status == InEffect)
+        .map(|reading| reading.note.as_deref())
+        .collect();
+    assert_eq!(
+        deciding,
+        vec![Some(present("GOOSE_PROVIDER").as_str())],
+        "GOOSE_PROVIDER wins over ACTIVE_PROVIDER"
     );
 }
 
@@ -283,8 +367,16 @@ fn the_model_variable_overrides_only_the_active_providers_model() {
 
     assert_eq!(
         rows(&map, "providers.fx-a.model"),
-        vec![("user", OverriddenByEnvironment, Some(json!("model-a")))],
+        vec![
+            ("environment", InEffect, None),
+            ("user", OverriddenByEnvironment, Some(json!("model-a"))),
+        ],
         "GOOSE_MODEL wins over the active provider's model"
+    );
+    assert_eq!(
+        notes(&map, "providers.fx-a.model", "environment"),
+        vec![Some(present("GOOSE_MODEL").as_str())],
+        "the row names the variable that set it"
     );
     assert_eq!(
         rows(&map, "providers.fx-b.model"),
@@ -358,6 +450,7 @@ fn other_top_level_keys_are_replaced_whole() {
             ("user", InEffect, Some(json!(9))),
             ("system", Shadowed, Some(json!(1))),
         ],
+        "the higher table's key is in effect"
     );
     assert_eq!(
         rows(&map, "fx_table.b"),
@@ -370,14 +463,19 @@ fn other_top_level_keys_are_replaced_whole() {
 fn unlisted_keys_env_and_headers_show_by_name_only() {
     let fixture = Fixture::new();
     fixture.user(
-        "fx_unlisted: made-up-unlisted\nfx_sensitive: made-up-sensitive\nextensions:\n  fx-one:\n    env:\n      FX_TOKEN: made-up-env-entry\n    headers:\n      Authorization: made-up-header\n",
+        "fx_unlisted: made-up-unlisted\nfx_sensitive: made-up-sensitive\nfx_names: [made-up-item]\nfx_maps:\n  - name: made-up-in-a-map\nextensions:\n  fx-one:\n    args: [made-up-arg]\n    cmd: [made-up-command]\n    env:\n      FX_TOKEN: made-up-env-entry\n    envs:\n      FX_TOKEN: made-up-envs-entry\n    headers:\n      Authorization: made-up-header\n",
     );
     let map = fixture.map();
 
     for key in [
         "fx_unlisted",
         "fx_sensitive",
+        "fx_names",
+        "fx_maps",
+        "extensions.fx-one.args",
+        "extensions.fx-one.cmd",
         "extensions.fx-one.env.FX_TOKEN",
+        "extensions.fx-one.envs.FX_TOKEN",
         "extensions.fx-one.headers.Authorization",
     ] {
         assert_eq!(
@@ -391,7 +489,12 @@ fn unlisted_keys_env_and_headers_show_by_name_only() {
         &[
             "made-up-unlisted",
             "made-up-sensitive",
+            "made-up-item",
+            "made-up-in-a-map",
+            "made-up-arg",
+            "made-up-command",
             "made-up-env-entry",
+            "made-up-envs-entry",
             "made-up-header",
         ],
     );
@@ -399,19 +502,17 @@ fn unlisted_keys_env_and_headers_show_by_name_only() {
 
 #[test]
 fn a_key_shown_by_name_only_says_knowledge_does_not_list_it() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     fixture.system("fx_unlisted: made-up-low\n");
     fixture.user(
-        "fx_unlisted: made-up-high\nextensions:\n  fx-one:\n    timeout: 300\n    envs:\n      FX_TOKEN: made-up-token\n",
+        "fx_unlisted: made-up-high\nextensions:\n  fx-one:\n    timeout: 300\n    envs:\n      FX_OTHER: made-up-token\n",
     );
-    fixture.set("GOOSE_UNLISTED_SETTING", "made-up-variable");
     let map = fixture.map();
 
     for (key, readings) in [
         ("fx_unlisted", 2),
         ("extensions.fx-one.timeout", 1),
-        ("extensions.fx-one.envs.FX_TOKEN", 1),
-        ("GOOSE_UNLISTED_SETTING", 1),
+        ("extensions.fx-one.envs.FX_OTHER", 1),
     ] {
         let notes: Vec<Option<&str>> = map
             .readings
@@ -441,8 +542,13 @@ fn variables_and_secret_files_give_up_no_value() {
 
     assert_eq!(
         rows(&map, "GOOSE_UNLISTED_SETTING"),
-        vec![("environment", ValueNotRead, None)],
+        vec![("environment", InEffect, None)],
         "a goose variable outside the list is reported by name only"
+    );
+    assert_eq!(
+        notes(&map, "GOOSE_UNLISTED_SETTING", "environment"),
+        vec![Some(present("GOOSE_UNLISTED_SETTING").as_str())],
+        "the row says the variable is present, so nobody takes it for unset"
     );
     assert!(
         rows(&map, "FX_STORED_KEY").is_empty(),
@@ -470,10 +576,12 @@ fn an_absolute_path_root_moves_the_user_file() {
     assert_eq!(
         rows(&map, "GOOSE_MAX_TURNS"),
         vec![("user", InEffect, Some(json!(7)))],
+        "the user file is read from under an absolute GOOSE_PATH_ROOT"
     );
     assert_eq!(
         sources(&map, "GOOSE_MAX_TURNS"),
-        vec![root.join("config/config.yaml")]
+        vec![root.join("config/config.yaml")],
+        "the reading names the file under the root"
     );
 }
 
@@ -493,6 +601,8 @@ fn a_relative_path_root_is_ignored() {
 
 #[test]
 fn xdg_config_home_moves_the_user_file_only_when_absolute() {
+    // goose picks its config folder with etcetera's `choose_app_strategy`, which is XDG
+    // on macOS too (crates/goose/src/config/paths.rs at 250d77de, etcetera 0.11.0).
     let mut fixture = Fixture::new();
     fixture.user("GOOSE_MAX_TURNS: 1\n");
     let xdg = fixture.scratch.root().join("xdg");
@@ -531,15 +641,11 @@ fn a_malformed_file_is_skipped_and_named_and_the_rest_is_mapped() {
         ],
         "goose skips a malformed file and keeps the others"
     );
-    let unread: Vec<PathBuf> = map
-        .not_observed
-        .iter()
-        .filter_map(|item| match item {
-            NotObserved::FileNotRead { path, .. } => Some(path.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(unread, added, "each skipped file is named");
+    let mut unread: Vec<PathBuf> = unread_files(&map).into_iter().map(|file| file.1).collect();
+    unread.sort();
+    let mut skipped = added.clone();
+    skipped.sort();
+    assert_eq!(unread, skipped, "each skipped file is named");
     assert_never_shown(&map, &["made-up-broken", "made-up-listed"]);
 }
 
@@ -595,7 +701,178 @@ fn a_version_knowledge_does_not_cover_shows_no_value() {
     assert_eq!(
         rows(&map, "GOOSE_MAX_TURNS"),
         vec![("user", ValueNotRead, None)],
+        "no key is readable for a version the knowledge does not cover"
     );
+}
+
+#[test]
+fn a_mode_set_by_variable_does_not_depend_on_the_default() {
+    let mut fixture = Fixture::new();
+    fixture.set("GOOSE_MODE", "approve");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_MODE"),
+        vec![("environment", InEffect, None)],
+        "the variable sets the mode"
+    );
+    assert!(
+        !map.not_observed
+            .contains(&NotObserved::DefaultNotRead("GOOSE_MODE".to_string())),
+        "a mode set by variable does not depend on the default"
+    );
+}
+
+#[test]
+fn no_environment_value_appears_anywhere() {
+    let mut fixture = Fixture::new();
+    fixture.user(
+        "GOOSE_MAX_TURNS: 4\nGOOSE_MODE: approve\nactive_provider: fx-a\nfx_unlisted: x\nfx_sensitive: y\n",
+    );
+    let broken = fixture.additional(&[("broken.yaml", "key: [unclosed\n")]);
+    let set = [
+        ("GOOSE_MAX_TURNS", "987654321"),
+        ("GOOSE_MODE", "made-up-mode"),
+        ("GOOSE_PROVIDER", "made-up-provider"),
+        ("GOOSE_MODEL", "made-up-model"),
+        ("ACTIVE_PROVIDER", "made-up-active"),
+        ("FX_UNLISTED", "made-up-unlisted"),
+        ("FX_SENSITIVE", "made-up-sensitive"),
+        ("GOOSE_UNLISTED_SETTING", "made-up-setting"),
+        ("OPENAI_API_KEY", "made-up-key"),
+    ];
+    for (name, value) in set {
+        fixture.set(name, value);
+    }
+    let map = fixture.map();
+
+    for key in [
+        "GOOSE_MAX_TURNS",
+        "GOOSE_MODE",
+        "fx_unlisted",
+        "fx_sensitive",
+        "GOOSE_UNLISTED_SETTING",
+    ] {
+        assert_eq!(
+            rows(&map, key).first(),
+            Some(&("environment", InEffect, None)),
+            "{key} is set by variable"
+        );
+    }
+    assert_eq!(
+        unread_files(&map).len(),
+        broken.len(),
+        "the broken file is named, so its reason is checked below"
+    );
+    assert_never_shown(&map, &set.map(|(_, value)| value));
+
+    fixture.environment.variables.remove("HOME");
+    let error = map_goose(&knowledge(), VERSION, &fixture.environment)
+        .expect_err_or_none("with no HOME there is no user file to name");
+    for (_, value) in set {
+        assert!(!error.contains(value), "the error shows {value}");
+    }
+}
+
+/// The error text of a result that has to be an error.
+trait ExpectError {
+    fn expect_err_or_none(self, why: &str) -> String;
+}
+
+impl<T: std::fmt::Debug, E: std::fmt::Debug + std::fmt::Display> ExpectError for Result<T, E> {
+    fn expect_err_or_none(self, why: &str) -> String {
+        assert!(self.is_err(), "{why}");
+        self.map_or_else(|error| format!("{error} {error:?}"), |_| String::new())
+    }
+}
+
+#[test]
+fn a_secrets_file_named_as_an_additional_file_is_not_opened() {
+    let mut fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let secrets = fixture.user_file().with_file_name("secrets.yaml");
+    write(&secrets, "FX_STORED_KEY: [made-up-stored\n");
+    fixture.set("GOOSE_ADDITIONAL_CONFIG_FILES", &text(&secrets));
+    let map = fixture.map();
+
+    assert_eq!(
+        unread_files(&map),
+        vec![(
+            "additional".to_string(),
+            secrets,
+            "is goose's secrets file; not opened".to_string(),
+        )],
+        "the map names the secrets file and says it was not opened"
+    );
+    assert!(
+        rows(&map, "FX_STORED_KEY").is_empty(),
+        "nothing is mapped from the secrets file"
+    );
+    assert_never_shown(&map, &["made-up-stored"]);
+}
+
+#[test]
+fn only_the_given_environment_is_used() {
+    let fixture = Fixture::new();
+    // Cargo sets this for the test process; the environment being mapped does not have it.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    fixture.user("CARGO_PKG_NAME: from-file\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "CARGO_PKG_NAME"),
+        vec![("user", ValueNotRead, None)],
+        "a variable of usher's own process overrides nothing"
+    );
+    assert!(
+        map.readings
+            .iter()
+            .all(|reading| reading.layer != "environment"),
+        "no row comes from a variable the environment does not hold"
+    );
+}
+
+#[test]
+fn a_missing_additional_file_is_passed_over() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    fixture.user("GOOSE_MAX_TURNS: 4\n");
+    let missing = fixture.scratch.root().join("absent.yaml");
+    fixture.set("GOOSE_ADDITIONAL_CONFIG_FILES", &text(&missing));
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "GOOSE_MAX_TURNS"),
+        vec![
+            ("user", InEffect, Some(json!(4))),
+            ("system", Shadowed, Some(json!(1))),
+        ],
+        "the other files are mapped"
+    );
+    assert!(
+        unread_files(&map).is_empty(),
+        "goose passes over a file that is not there, without a warning"
+    );
+}
+
+#[test]
+fn a_mapping_under_a_single_value_key_shows_nothing_inside_it() {
+    let mut fixture = Fixture::new();
+    fixture.additional(&[("list.yaml", "GOOSE_MAX_TURNS:\n  - inner: made-up-listed\n")]);
+    fixture.user("GOOSE_MAX_TURNS:\n  inner: made-up-nested\n");
+    let map = fixture.map();
+
+    let inside: Vec<_> = map
+        .readings
+        .iter()
+        .filter(|reading| reading.key.starts_with("GOOSE_MAX_TURNS"))
+        .collect();
+    assert!(!inside.is_empty(), "the key is still reported");
+    assert!(
+        inside.iter().all(|reading| reading.value.is_none()),
+        "a listed single value does not make a table's contents readable"
+    );
+    assert_never_shown(&map, &["made-up-nested", "made-up-listed"]);
 }
 
 /// Every entry under `root` with its size, mode and change time.

@@ -229,7 +229,8 @@ mod tests {
     fn a_default_that_is_not_read_names_its_setting() {
         assert_eq!(
             not_observed_text(&NotObserved::DefaultNotRead("GOOSE_MODE".to_string())),
-            "built-in defaults for GOOSE_MODE are not read; what the harness sets or adds on its own is not shown"
+            "built-in defaults for GOOSE_MODE are not read; what the harness sets or adds on its own is not shown",
+            "the line names the setting whose default is not read"
         );
     }
 }
