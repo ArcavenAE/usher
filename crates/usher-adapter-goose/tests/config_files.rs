@@ -39,6 +39,8 @@ fn knowledge() -> KnowledgeFile {
             "extensions.fx-one.headers.Authorization",
             false,
         ),
+        ("fx-built-in-type", "extensions.developer.type", false),
+        ("fx-built-in-enabled", "extensions.developer.enabled", false),
     ];
     let mut text = String::from("schema_version = 6\nsequence = 30\n");
     for (id, key, sensitive) in keys {
@@ -386,29 +388,36 @@ fn the_model_variable_overrides_only_the_active_providers_model() {
 }
 
 #[test]
-fn the_model_row_follows_the_provider_the_variable_chose() {
-    let mut fixture = Fixture::new();
-    fixture.user(
-        "active_provider: fx-a\nproviders:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n",
-    );
-    fixture.set("GOOSE_PROVIDER", "fx-b");
-    fixture.set("GOOSE_MODEL", "made-up-model");
-    let map = fixture.map();
+fn a_provider_chosen_by_variable_shows_in_no_row() {
+    for variable in ["GOOSE_PROVIDER", "ACTIVE_PROVIDER"] {
+        let mut fixture = Fixture::new();
+        fixture.user(
+            "active_provider: fx-a\nproviders:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n",
+        );
+        fixture.set(variable, "fx-b");
+        fixture.set("GOOSE_MODEL", "made-up-model");
+        let map = fixture.map();
 
-    assert_eq!(
-        rows(&map, "providers.fx-b.model"),
-        vec![
-            ("environment", InEffect, None),
-            ("user", OverriddenByEnvironment, Some(json!("model-b"))),
-        ],
-        "GOOSE_MODEL overrides the model of the provider GOOSE_PROVIDER chose"
-    );
-    assert_eq!(
-        rows(&map, "providers.fx-a.model"),
-        vec![("user", InEffect, Some(json!("model-a")))],
-        "the file's active provider is not the active one"
-    );
-    assert_never_shown(&map, &["made-up-model"]);
+        assert_eq!(
+            rows(&map, "GOOSE_MODEL"),
+            vec![("environment", InEffect, None)],
+            "GOOSE_MODEL sits at its own name, not under the chosen provider"
+        );
+        let note =
+            format!("{variable} chooses the provider; whether this model is used is not decided");
+        for (key, model) in [
+            ("providers.fx-a.model", "model-a"),
+            ("providers.fx-b.model", "model-b"),
+        ] {
+            assert_eq!(
+                rows(&map, key),
+                vec![("user", ReadingStatus::NotDecided, Some(json!(model)))],
+                "{key} gives no hint of what {variable} holds"
+            );
+            assert_eq!(notes(&map, key, "user"), vec![Some(note.as_str())]);
+        }
+        assert_never_shown(&map, &["made-up-model"]);
+    }
 }
 
 #[test]
@@ -1112,4 +1121,211 @@ fn an_empty_table_in_a_higher_layer_shadows_nothing_and_is_not_shadowed() {
         vec![("system", InEffect, Some(json!(true)))],
         "the lower field is kept"
     );
+}
+
+#[test]
+fn credential_and_listed_keys_are_not_walked_into() {
+    let fixture = Fixture::new();
+    fixture.user(
+        "oauthAccount:\n  made-up-account: 1\nfx_sensitive:\n  made-up-inner: 2\nextensions:\n  fx-one:\n    oauthAccount:\n      made-up-nested: 3\n",
+    );
+    let map = fixture.map();
+
+    for key in [
+        "oauthAccount",
+        "fx_sensitive",
+        "extensions.fx-one.oauthAccount",
+    ] {
+        assert_eq!(
+            rows(&map, key),
+            vec![("user", ValueNotRead, None)],
+            "{key} is one row, with no name from inside it"
+        );
+    }
+    assert_never_shown(
+        &map,
+        &["made-up-account", "made-up-inner", "made-up-nested"],
+    );
+}
+
+#[test]
+fn a_link_to_a_secrets_file_elsewhere_is_refused() {
+    let mut fixture = Fixture::new();
+    let secrets = fixture.scratch.root().join("elsewhere/secrets.yaml");
+    write(&secrets, "FX_STORED_KEY: made-up-stored\n");
+    let link = fixture.scratch.root().join("innocent.yaml");
+    std::os::unix::fs::symlink(&secrets, &link).expect("a link");
+    fixture.set("GOOSE_ADDITIONAL_CONFIG_FILES", &text(&link));
+    let map = fixture.map();
+
+    assert_eq!(
+        unread_files(&map),
+        vec![(
+            "additional".to_string(),
+            link,
+            "is named like a secrets file; not opened".to_string(),
+        )],
+        "the name the link leads to counts"
+    );
+    assert_never_shown(&map, &["made-up-stored", "FX_STORED_KEY"]);
+}
+
+#[test]
+fn an_ordinary_link_is_followed() {
+    let fixture = Fixture::new();
+    let real = fixture.scratch.root().join("dotfiles/goose.yaml");
+    write(&real, "GOOSE_MAX_TURNS: 5\n");
+    fs::create_dir_all(fixture.user_file().parent().expect("a parent")).expect("the folder");
+    std::os::unix::fs::symlink(&real, fixture.user_file()).expect("a link");
+
+    assert_eq!(
+        rows(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![("user", InEffect, Some(json!(5)))],
+        "goose follows the link, so the reader does"
+    );
+}
+
+#[test]
+fn an_unread_file_puts_the_provider_in_doubt() {
+    const PROVIDERS: &str =
+        "providers:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n";
+    for (system, user) in [
+        (format!("active_provider: fx-a\n{PROVIDERS}"), String::new()),
+        (String::new(), PROVIDERS.to_string()),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.system(&system);
+        fixture.additional(&[("alias.yaml", "fx_one: &a 1\nfx_two: *a\n")]);
+        fixture.user(&user);
+        fixture.set("GOOSE_MODEL", "made-up-model");
+        let map = fixture.map();
+
+        assert_eq!(
+            rows(&map, "GOOSE_MODEL"),
+            vec![("environment", InEffect, None)],
+            "no row goes under a provider that is in doubt"
+        );
+        for key in ["providers.fx-a.model", "providers.fx-b.model"] {
+            let found: Vec<_> = rows(&map, key)
+                .iter()
+                .map(|row| (row.1, row.2.is_some()))
+                .collect();
+            assert_eq!(
+                found,
+                vec![(ReadingStatus::NotDecided, true)],
+                "{key} may or may not be replaced by GOOSE_MODEL"
+            );
+        }
+    }
+}
+
+#[test]
+fn old_provider_and_model_keys_are_shadowed_by_the_newer_ones() {
+    let fixture = Fixture::new();
+    fixture.user(
+        "GOOSE_PROVIDER: fx-old\nGOOSE_MODEL: model-old\nactive_provider: fx-a\nproviders:\n  fx-a:\n    model: model-a\n",
+    );
+    let map = fixture.map();
+
+    let unlisted = "value not read: usher's knowledge does not list this key";
+    for (key, by) in [
+        ("GOOSE_PROVIDER", "active_provider decides instead"),
+        (
+            "GOOSE_MODEL",
+            "the active provider's own model decides instead",
+        ),
+    ] {
+        assert_eq!(
+            rows(&map, key),
+            vec![("user", Shadowed, None)],
+            "goose does not use the old {key} key here"
+        );
+        assert_eq!(
+            notes(&map, key, "user"),
+            vec![Some(format!("{unlisted}; {by}").as_str())],
+            "the row says what decides"
+        );
+    }
+
+    fixture.user("GOOSE_MODEL: model-old\nactive_provider: fx-a\n");
+    assert_eq!(
+        rows(&fixture.map(), "GOOSE_MODEL"),
+        vec![("user", ValueNotRead, None)],
+        "with no model of its own the provider takes the old key"
+    );
+}
+
+#[test]
+fn a_value_goose_may_read_differently_is_not_shown() {
+    let why = "value not read: goose may read it differently";
+    for written in ["0123", "!!str true", "99999999999999999999", "0x1A", "1e5"] {
+        let fixture = Fixture::new();
+        fixture.user(&format!("GOOSE_MAX_TURNS: {written}\n"));
+        let map = fixture.map();
+        assert_eq!(
+            rows(&map, "GOOSE_MAX_TURNS"),
+            vec![("user", ValueNotRead, None)],
+            "{written} is shown as something else or not at all"
+        );
+        assert_eq!(notes(&map, "GOOSE_MAX_TURNS", "user"), vec![Some(why)]);
+    }
+
+    let fixture = Fixture::new();
+    fixture.user("GOOSE_MAX_TURNS: \"0123\"\n");
+    assert_eq!(
+        rows(&fixture.map(), "GOOSE_MAX_TURNS"),
+        vec![("user", InEffect, Some(json!("0123")))],
+        "quoted text is the text"
+    );
+}
+
+#[test]
+fn a_built_in_extension_field_is_not_decided() {
+    let fixture = Fixture::new();
+    fixture.user("extensions:\n  developer:\n    enabled: false\n    type: stdio\n");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "extensions.developer.type"),
+        vec![("user", ReadingStatus::NotDecided, Some(json!("stdio")))],
+        "goose rewrites its built-in entries on load"
+    );
+    assert_eq!(
+        notes(&map, "extensions.developer.type", "user"),
+        vec![Some(
+            "goose rewrites its built-in extension entries on load"
+        )]
+    );
+    assert_eq!(
+        rows(&map, "extensions.developer.enabled"),
+        vec![("user", InEffect, Some(json!(false)))],
+        "goose keeps the switch"
+    );
+}
+
+#[test]
+fn a_relative_part_of_the_file_list_is_named_by_position() {
+    let mut fixture = Fixture::new();
+    fixture.system("GOOSE_MAX_TURNS: 1\n");
+    let missing = text(&fixture.scratch.root().join("absent.yaml"));
+    fixture.set(
+        "GOOSE_ADDITIONAL_CONFIG_FILES",
+        &format!("{missing}:made-up-folder/added.yaml"),
+    );
+    let map = fixture.map();
+
+    assert_eq!(
+        unread_files(&map),
+        vec![(
+            "additional".to_string(),
+            PathBuf::from("entry 2"),
+            "is a relative path, so usher cannot place it".to_string(),
+        )],
+        "a relative part is not echoed"
+    );
+    assert_eq!(
+        notes(&map, "GOOSE_MAX_TURNS", "system"),
+        vec![Some("entry 2 was not read and may override this")]
+    );
+    assert_never_shown(&map, &["made-up-folder"]);
 }
