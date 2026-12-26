@@ -1450,3 +1450,127 @@ fn a_pipe_is_refused_before_it_is_opened() {
         .collect();
     assert_eq!(reasons, vec!["is not a regular file"]);
 }
+
+const DOUBTFUL: &str = "usher cannot tell whether goose loads this provider entry";
+
+/// The status of the user file's row for `key`, where it has one.
+fn user_status(map: &SettingsMap, key: &str) -> Option<ReadingStatus> {
+    rows(map, key)
+        .iter()
+        .find(|row| row.0 == "user")
+        .map(|row| row.1)
+}
+
+#[test]
+fn an_entry_decides_only_when_usher_can_tell_goose_loads_it() {
+    use ReadingStatus::{NotDecided, OverriddenByEnvironment};
+    // the entry's lines; the old key's status; the model row's status
+    let sound = "{enabled: true, configured: false, model: model-a}";
+    let shapes = [
+        (sound, Shadowed, InEffect),
+        ("{model: \"\"}", ValueNotRead, InEffect),
+        ("{model: }", NotDecided, NotDecided),
+        ("{model: 5}", NotDecided, NotDecided),
+        ("{model: !x model-a}", NotDecided, NotDecided),
+        ("{enabled: \"yes\", model: model-a}", NotDecided, NotDecided),
+        ("{configured: 1, model: model-a}", NotDecided, NotDecided),
+    ];
+    let mut files: Vec<_> = shapes
+        .iter()
+        .map(|(entry, old, model)| (format!("providers:\n  fx-a: {entry}\n"), *old, Some(*model)))
+        .collect();
+    files.push((
+        "providers: \"fx-a: {model: model-a}\"\n".to_string(),
+        NotDecided,
+        None,
+    ));
+
+    for (providers, old, model) in files {
+        let mut fixture = Fixture::new();
+        fixture.user(&format!(
+            "GOOSE_MODEL: model-old\nactive_provider: fx-a\n{providers}"
+        ));
+        let map = fixture.map();
+        assert_eq!(user_status(&map, "GOOSE_MODEL"), Some(old), "{providers:?}");
+        assert_eq!(
+            user_status(&map, "providers.fx-a.model"),
+            model,
+            "{providers:?}"
+        );
+        if old == NotDecided {
+            let note = notes(&map, "GOOSE_MODEL", "user")[0].unwrap_or_default();
+            assert!(note.ends_with(DOUBTFUL), "{providers:?}: {note}");
+        }
+
+        // Another provider is active: the old key is not this entry's to decide.
+        fixture.user(&format!(
+            "GOOSE_MODEL: model-old\nactive_provider: fx-b\n{providers}"
+        ));
+        let map = fixture.map();
+        if !providers.starts_with("providers: \"") {
+            assert_eq!(
+                user_status(&map, "GOOSE_MODEL"),
+                Some(ValueNotRead),
+                "{providers:?}"
+            );
+            assert_eq!(
+                user_status(&map, "providers.fx-a.model"),
+                model,
+                "{providers:?}"
+            );
+        }
+
+        fixture.user(&format!(
+            "GOOSE_MODEL: model-old\nactive_provider: fx-a\n{providers}"
+        ));
+        fixture.set("PROVIDERS", "made-up-table");
+        let map = fixture.map();
+        assert_eq!(
+            user_status(&map, "GOOSE_MODEL"),
+            Some(NotDecided),
+            "{providers:?} under PROVIDERS"
+        );
+        let note = notes(&map, "GOOSE_MODEL", "user")[0].unwrap_or_default();
+        assert!(note.ends_with(UNSETTLED), "{providers:?}: {note}");
+        assert_eq!(
+            user_status(&map, "providers.fx-a.model"),
+            model.map(|_| OverriddenByEnvironment),
+            "{providers:?} under PROVIDERS"
+        );
+    }
+}
+
+#[test]
+fn the_merged_entry_is_what_is_judged() {
+    let fixture = Fixture::new();
+    fixture.system("providers:\n  fx-a:\n    model: model-a\n");
+    fixture.user(
+        "GOOSE_MODEL: model-old\nactive_provider: fx-a\nproviders:\n  fx-a:\n    enabled: \"yes\"\n",
+    );
+    let map = fixture.map();
+    assert_eq!(
+        user_status(&map, "GOOSE_MODEL"),
+        Some(ReadingStatus::NotDecided)
+    );
+    assert_eq!(
+        rows(&map, "providers.fx-a.model")
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![("system", ReadingStatus::NotDecided)]
+    );
+}
+
+#[test]
+fn the_old_model_key_is_unsettled_by_an_unread_file_below_it() {
+    let fixture = Fixture::new();
+    fixture.system("fx_one: &a 1\nfx_two: *a\n");
+    fixture.user("GOOSE_MODEL: model-old\nactive_provider: fx-a\n");
+    let map = fixture.map();
+    assert_eq!(
+        user_status(&map, "GOOSE_MODEL"),
+        Some(ReadingStatus::NotDecided)
+    );
+    let note = notes(&map, "GOOSE_MODEL", "user")[0].unwrap_or_default();
+    assert!(note.ends_with(UNSETTLED), "{note}");
+}
