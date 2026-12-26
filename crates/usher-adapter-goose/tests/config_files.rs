@@ -386,6 +386,32 @@ fn the_model_variable_overrides_only_the_active_providers_model() {
 }
 
 #[test]
+fn the_model_row_follows_the_provider_the_variable_chose() {
+    let mut fixture = Fixture::new();
+    fixture.user(
+        "active_provider: fx-a\nproviders:\n  fx-a:\n    model: model-a\n  fx-b:\n    model: model-b\n",
+    );
+    fixture.set("GOOSE_PROVIDER", "fx-b");
+    fixture.set("GOOSE_MODEL", "made-up-model");
+    let map = fixture.map();
+
+    assert_eq!(
+        rows(&map, "providers.fx-b.model"),
+        vec![
+            ("environment", InEffect, None),
+            ("user", OverriddenByEnvironment, Some(json!("model-b"))),
+        ],
+        "GOOSE_MODEL overrides the model of the provider GOOSE_PROVIDER chose"
+    );
+    assert_eq!(
+        rows(&map, "providers.fx-a.model"),
+        vec![("user", InEffect, Some(json!("model-a")))],
+        "the file's active provider is not the active one"
+    );
+    assert_never_shown(&map, &["made-up-model"]);
+}
+
+#[test]
 fn extensions_and_providers_merge_per_entry_and_field() {
     let fixture = Fixture::new();
     fixture.system(
@@ -526,6 +552,7 @@ fn a_key_shown_by_name_only_says_knowledge_does_not_list_it() {
             "{key} says why it has no value, so nobody takes it for unset"
         );
     }
+    assert_never_shown(&map, &["made-up-low", "made-up-high", "made-up-token"]);
 }
 
 #[test]
@@ -744,6 +771,7 @@ fn no_environment_value_appears_anywhere() {
     for (name, value) in set {
         fixture.set(name, value);
     }
+    fixture.set("EDITOR", "made-up-editor");
     let map = fixture.map();
 
     for key in [
@@ -765,6 +793,11 @@ fn no_environment_value_appears_anywhere() {
         "the broken file is named, so its reason is checked below"
     );
     assert_never_shown(&map, &set.map(|(_, value)| value));
+    assert!(
+        rows(&map, "EDITOR").is_empty(),
+        "a variable unrelated to goose gets no row"
+    );
+    assert_never_shown(&map, &["made-up-editor"]);
 
     fixture.environment.variables.remove("HOME");
     let error = map_goose(&knowledge(), VERSION, &fixture.environment)
