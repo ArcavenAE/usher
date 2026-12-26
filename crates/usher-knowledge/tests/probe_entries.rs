@@ -2,7 +2,7 @@
 //! result in the knowledge item it verifies (epics.md, Story 1.13; FR-35). The
 //! embedded file holds one hazards item per probe: its reference is the probe
 //! itself, its versions cover the version the probe ran against, and its
-//! summary states the result. Public API only.
+//! summary states the result. A harness may hold several, one per probe. Public API only.
 
 use std::path::Path;
 
@@ -64,16 +64,54 @@ fn version(text: &str) -> Version {
     Version::parse(text).expect("a version")
 }
 
-/// The probe entries for `harness` at `installed`: hazards items whose
-/// reference is a probe.
+/// The locator an entry's item must carry.
+fn locator(entry: &Entry) -> String {
+    format!("crates/usher-probes/src/probes/{}", entry.probe_file)
+}
+
+/// The items for one probe entry at `installed`: the harness's items whose
+/// reference is that probe.
 fn probe_items<'a>(
     file: &'a KnowledgeFile,
-    harness: &'a str,
+    entry: &'a Entry,
     installed: &'a Version,
 ) -> Vec<&'a usher_knowledge::Item> {
-    file.items_for(harness, installed)
-        .filter(|item| item.reference().kind() == ReferenceKind::Probe)
+    let wanted = locator(entry);
+    file.items_for(entry.harness, installed)
+        .filter(|item| {
+            item.reference().kind() == ReferenceKind::Probe && item.reference().locator() == wanted
+        })
         .collect()
+}
+
+#[test]
+fn every_probe_item_is_listed_and_no_probe_has_two() {
+    let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
+    let mut unmatched: Vec<&usher_knowledge::Item> = file
+        .items()
+        .iter()
+        .filter(|item| item.reference().kind() == ReferenceKind::Probe)
+        .collect();
+    for entry in &ENTRIES {
+        let wanted = locator(entry);
+        let (found, rest): (Vec<_>, Vec<_>) = unmatched.into_iter().partition(|item| {
+            item.harness() == entry.harness && item.reference().locator() == wanted
+        });
+        assert_eq!(
+            found.len(),
+            1,
+            "{} {}: want one item for this probe, found {:?}",
+            entry.harness,
+            entry.probe_file,
+            found.iter().map(|item| item.id()).collect::<Vec<_>>()
+        );
+        unmatched = rest;
+    }
+    assert!(
+        unmatched.is_empty(),
+        "probe items no entry lists: {:?}",
+        unmatched.iter().map(|item| item.id()).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -82,7 +120,7 @@ fn each_stale_key_probe_has_one_hazards_item_for_the_version_it_ran_against() {
     for entry in &ENTRIES {
         for text in entry.applies {
             let installed = version(text);
-            let items = probe_items(&file, entry.harness, &installed);
+            let items = probe_items(&file, entry, &installed);
             assert_eq!(
                 items.len(),
                 1,
@@ -96,7 +134,7 @@ fn each_stale_key_probe_has_one_hazards_item_for_the_version_it_ran_against() {
             .applies
             .iter()
             .map(|text| {
-                probe_items(&file, entry.harness, &version(text))[0]
+                probe_items(&file, entry, &version(text))[0]
                     .id()
                     .to_string()
             })
@@ -116,7 +154,7 @@ fn the_reference_names_a_probe_file_that_exists() {
     for entry in &ENTRIES {
         for text in entry.applies {
             let installed = version(text);
-            let items = probe_items(&file, entry.harness, &installed);
+            let items = probe_items(&file, entry, &installed);
             let item = items.first().unwrap_or_else(|| {
                 panic!(
                     "{} {text}: no probe item to read a locator from",
@@ -124,13 +162,6 @@ fn the_reference_names_a_probe_file_that_exists() {
                 )
             });
             let locator = item.reference().locator();
-            assert_eq!(
-                locator,
-                format!("crates/usher-probes/src/probes/{}", entry.probe_file),
-                "{} {text}: {}",
-                entry.harness,
-                item.id()
-            );
             assert!(root.join(locator).is_file(), "{locator} is not a file");
         }
     }
@@ -142,7 +173,7 @@ fn the_summary_states_the_result_the_probe_verified() {
     for entry in &ENTRIES {
         for text in entry.applies {
             let installed = version(text);
-            let items = probe_items(&file, entry.harness, &installed);
+            let items = probe_items(&file, entry, &installed);
             let item = items.first().unwrap_or_else(|| {
                 panic!(
                     "{} {text}: no probe item to read a summary from",
@@ -167,7 +198,7 @@ fn the_item_is_dated_on_or_after_the_probe_run() {
     for entry in &ENTRIES {
         for text in entry.applies {
             let installed = version(text);
-            let items = probe_items(&file, entry.harness, &installed);
+            let items = probe_items(&file, entry, &installed);
             let item = items.first().unwrap_or_else(|| {
                 panic!(
                     "{} {text}: no probe item to read a date from",
@@ -190,7 +221,7 @@ fn the_entry_applies_to_its_range_and_to_no_version_outside_it() {
     for entry in &ENTRIES {
         for text in entry.applies {
             assert_eq!(
-                probe_items(&file, entry.harness, &version(text)).len(),
+                probe_items(&file, entry, &version(text)).len(),
                 1,
                 "{} {text}: control, a version in range has its entry",
                 entry.harness
@@ -198,7 +229,7 @@ fn the_entry_applies_to_its_range_and_to_no_version_outside_it() {
         }
         for text in entry.not_applies {
             assert!(
-                probe_items(&file, entry.harness, &version(text)).is_empty(),
+                probe_items(&file, entry, &version(text)).is_empty(),
                 "{} {text}: a probe entry applies to a version outside its range",
                 entry.harness
             );
