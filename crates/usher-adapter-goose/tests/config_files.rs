@@ -398,6 +398,36 @@ fn unlisted_keys_env_and_headers_show_by_name_only() {
 }
 
 #[test]
+fn a_key_shown_by_name_only_says_knowledge_does_not_list_it() {
+    let mut fixture = Fixture::new();
+    fixture.system("fx_unlisted: made-up-low\n");
+    fixture.user(
+        "fx_unlisted: made-up-high\nextensions:\n  fx-one:\n    timeout: 300\n    envs:\n      FX_TOKEN: made-up-token\n",
+    );
+    fixture.set("GOOSE_UNLISTED_SETTING", "made-up-variable");
+    let map = fixture.map();
+
+    for (key, readings) in [
+        ("fx_unlisted", 2),
+        ("extensions.fx-one.timeout", 1),
+        ("extensions.fx-one.envs.FX_TOKEN", 1),
+        ("GOOSE_UNLISTED_SETTING", 1),
+    ] {
+        let notes: Vec<Option<&str>> = map
+            .readings
+            .iter()
+            .filter(|reading| reading.key == key)
+            .map(|reading| reading.note.as_deref())
+            .collect();
+        assert_eq!(
+            notes,
+            vec![Some("value not read: usher's knowledge does not list this key"); readings],
+            "{key} says why it has no value, so nobody takes it for unset"
+        );
+    }
+}
+
+#[test]
 fn variables_and_secret_files_give_up_no_value() {
     let mut fixture = Fixture::new();
     fixture.user("GOOSE_MAX_TURNS: 4\n");
