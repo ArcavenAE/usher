@@ -11,7 +11,7 @@ mod common;
 
 use std::process::{Command, Output};
 
-use common::{fake_harness, hold};
+use common::{fake_harness, hold, skip_without_sandbox};
 use usher_probes::{
     fragment::Date,
     run::{Spec, Unmeasured, run_or_panic},
@@ -70,6 +70,9 @@ fn probe_lines(output: &Output) -> Vec<String> {
 
 #[test]
 fn a_probe_that_ran_prints_its_fragment_line() {
+    if skip_without_sandbox("a_probe_that_ran_prints_its_fragment_line") {
+        return;
+    }
     let output = run_child("ran");
     assert!(
         output.status.success(),
@@ -105,6 +108,9 @@ fn a_probe_that_did_not_run_prints_no_fragment_line() {
 
 #[test]
 fn a_claim_that_needs_credentials_or_a_network_prints_no_fragment_line() {
+    if skip_without_sandbox("a_claim_that_needs_credentials_or_a_network_prints_no_fragment_line") {
+        return;
+    }
     for mode in ["needs-credentials", "needs-network"] {
         let output = run_child(mode);
         let stderr = String::from_utf8_lossy(&output.stderr);

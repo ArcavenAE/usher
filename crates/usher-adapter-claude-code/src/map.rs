@@ -11,10 +11,12 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
+use std::io::Read;
 use usher_core::{
     LaunchContext, NotObserved, ReadingMethod, ReadingStatus, SettingReading, SettingsMap,
     SkippedLayer, SourceListing, SourceStatus,
 };
+use usher_core::{TrustReading, TrustState};
 use usher_knowledge::{Item, KnowledgeFile, MergeKind, Scopes, SettingsKeyFact, Version};
 
 use crate::{HARNESS, layer_name};
@@ -218,6 +220,8 @@ pub(crate) fn map_settings(
         readings: rows.into_iter().map(|r| r.reading).collect(),
         skipped_layers,
         not_observed,
+        trust: trust(knowledge, installed.as_ref(), context),
+        loaded_skills: Vec::new(),
     }
 }
 
@@ -661,5 +665,76 @@ fn unread(
             shown(value),
             Some(note),
         )),
+    }
+}
+
+/// The largest global state file the trust reading opens.
+const STATE_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Whether the repository root's trust dialog was accepted. `None` outside a repository or
+/// when knowledge names no trust key for this version. Only that one field of the record is
+/// kept, and the file is never written.
+fn trust(
+    knowledge: &KnowledgeFile,
+    installed: Option<&Version>,
+    context: &LaunchContext,
+) -> Option<TrustReading> {
+    let root = context.repo.as_ref()?;
+    let key = knowledge
+        .items_for(HARNESS, installed?)
+        .find(|item| item.id() == "claude-code.trust-key")?
+        .keys()
+        .first()?;
+    let source_path = context.global_state_dir.join(".claude.json");
+    let (state, note) = match record(&source_path, root, key) {
+        Ok(Some(true)) => (TrustState::Trusted, None),
+        Ok(Some(false)) => (TrustState::NotTrusted, None),
+        Ok(None) => (
+            TrustState::NotRecorded,
+            Some("no record for this root; a parent folder's record is not looked for".to_string()),
+        ),
+        Err(why) => (TrustState::NotChecked, Some(why)),
+    };
+    Some(TrustReading {
+        root: root.clone(),
+        state,
+        source_path,
+        note,
+    })
+}
+
+/// The one trust field of `root`'s record. The reason for a failure never quotes the file.
+fn record(path: &Path, root: &Path, key: &str) -> Result<Option<bool>, String> {
+    let unread = |why: std::io::Error| format!("the state file cannot be read: {}", why.kind());
+    // One descriptor for the check and the read; no wait on a pipe. A link is followed.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::fcntl::OFlag::O_NONBLOCK.bits(),
+    );
+    let file = options.open(path).map_err(unread)?;
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err("the state file is not a regular file".to_string());
+    }
+    let mut bytes = Vec::new();
+    file.take(STATE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    if bytes.len() as u64 > STATE_LIMIT {
+        return Err("the state file is larger than 64 MiB".to_string());
+    }
+    let state: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "the state file is not valid JSON".to_string())?;
+    let found = root
+        .to_str()
+        .and_then(|root| state.get("projects")?.get(root)?.get(key));
+    match found {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| "the trust key is not true or false".to_string()),
     }
 }

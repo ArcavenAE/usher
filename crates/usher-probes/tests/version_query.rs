@@ -9,7 +9,7 @@ mod common;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
-use common::hold;
+use common::{hold, skip_without_sandbox};
 use usher_probes::{
     fragment::Date,
     run::{HarnessKind, Spec, run},
@@ -65,6 +65,9 @@ fn seen_value(scratch: &ScratchHome, name: &str) -> Option<String> {
 
 #[test]
 fn the_version_query_child_gets_exactly_the_cleared_environment() {
+    if skip_without_sandbox("the_version_query_child_gets_exactly_the_cleared_environment") {
+        return;
+    }
     // Control: this process holds variables that must not reach the harness.
     assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
 
@@ -102,6 +105,9 @@ fn the_version_query_child_gets_exactly_the_cleared_environment() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_version_query_is_refused_the_network_by_the_profile() {
+    if skip_without_sandbox("the_version_query_is_refused_the_network_by_the_profile") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let connect = "/usr/bin/nc -v -z -w 1 -G 1 192.0.2.1 80 2> \"$TMPDIR/nc.txt\"; true";
     let bin = script_harness(&scratch, connect);
@@ -130,6 +136,9 @@ fn the_version_query_is_refused_the_network_by_the_profile() {
 
 #[test]
 fn a_version_query_that_outlives_the_timeout_ends_timed_out() {
+    if skip_without_sandbox("a_version_query_that_outlives_the_timeout_ends_timed_out") {
+        return;
+    }
     // Control: a script that answers at once is a result.
     let quick = ScratchHome::new().expect("scratch home");
     let bin = script_harness(&quick, "true");
@@ -173,6 +182,11 @@ fn a_version_query_that_outlives_the_timeout_ends_timed_out() {
 
 #[test]
 fn a_claim_that_starts_nothing_still_reads_started_no_harness_after_a_version_query() {
+    if skip_without_sandbox(
+        "a_claim_that_starts_nothing_still_reads_started_no_harness_after_a_version_query",
+    ) {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = script_harness(&scratch, "true");
     let spec = Spec::new("demo-probe", "fakeh").search_path(bin.as_os_str());
