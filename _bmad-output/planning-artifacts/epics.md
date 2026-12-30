@@ -123,7 +123,7 @@ From the architecture spine (AD-1 to AD-20, conventions, stack, seed):
 - Harness native writer first (codex app-server `config/value/write`, `config/batchWrite`); otherwise `toml_edit`, `jsonc-parser` with `cst`, `yamlpatch`; byte check outside the edited value (AD-5).
 - One adapter per harness implementing `HarnessAdapter`; harness facts in harness knowledge (AD-6).
 - SQLite WAL, `synchronous=FULL`, insert-only journal, key-level backups for files holding credentials, no automatic backup eviction (AD-7).
-- Only known keys read; credentials and trust records never read or written (AD-8); never-call list of harness commands (AD-9); codex reads against a scratch-home copy (app-server writes `installation_id` and SQLite files into the codex home).
+- Only known keys read; credentials are never read or written; trust records are read by key only and never written (AD-8); never-call list of harness commands (AD-9); codex reads against a scratch-home copy (app-server writes `installation_id` and SQLite files into the codex home).
 - Daemon is event-driven on `notify` with `macos_fsevent`, no timers (AD-9); launchd per-user agent.
 - Discovery proposes from harness records and named roots, depth-limited; never searches `~` unless named (AD-10).
 - Profiles: a directory with `profile.toml` plus one native fragment per harness; MCP servers the only shared form; git source version is the commit (AD-11).
@@ -445,7 +445,7 @@ So that goose's map is right even though goose has no per-key resolved view (FR-
 **When** usher maps goose
 **Then** it rebuilds the stack in goose's order, with an environment variable for a key beating every file, and marks each reading as rebuilt
 **And** `extensions` and `providers` that merge across layers show provenance per entry
-**And** a key set in the user file and by environment variable reports the environment value in effect and the file value as declared, not in effect
+**And** a key set in the user file and by environment variable reports the environment variable as in effect, by name and without its value, and the file value as declared, not in effect
 
 **Given** the `GOOSE_MODE` default, still untested
 **When** a map depends on it

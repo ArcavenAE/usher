@@ -5,7 +5,7 @@ mod common;
 
 use std::cell::RefCell;
 
-use common::{fake_harness, hold, refute};
+use common::{fake_harness, hold, refute, skip_without_sandbox};
 use usher_probes::{
     codex_home::probe_home,
     fragment::Date,
@@ -23,6 +23,9 @@ fn spec<'a>(binary: &'a str, search: &'a std::ffi::OsStr) -> Spec<'a> {
 
 #[test]
 fn the_control_runs_before_the_claim_and_a_pass_is_reported() {
+    if skip_without_sandbox("the_control_runs_before_the_claim_and_a_pass_is_reported") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let order = RefCell::new(Vec::new());
@@ -49,6 +52,9 @@ fn the_control_runs_before_the_claim_and_a_pass_is_reported() {
 
 #[test]
 fn a_claim_that_does_not_hold_is_a_failed_result() {
+    if skip_without_sandbox("a_claim_that_does_not_hold_is_a_failed_result") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let fragment = run(
@@ -68,6 +74,9 @@ fn a_claim_that_does_not_hold_is_a_failed_result() {
 
 #[test]
 fn a_failed_control_is_not_run_and_the_claim_is_never_called() {
+    if skip_without_sandbox("a_failed_control_is_not_run_and_the_claim_is_never_called") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let claim_called = RefCell::new(false);
@@ -134,6 +143,9 @@ fn panic_text(why: Unmeasured) -> String {
 // a declared kind of not run, with an exact message and no fragment.
 #[test]
 fn a_claim_that_needs_credentials_is_not_run_with_that_reason() {
+    if skip_without_sandbox("a_claim_that_needs_credentials_is_not_run_with_that_reason") {
+        return;
+    }
     let not_run = run_unmeasured(Unmeasured::NeedsCredentials);
     assert_eq!(*not_run.kind(), Unmeasured::NeedsCredentials);
     assert_eq!(not_run.to_string(), "not run: needs credentials");
@@ -145,6 +157,9 @@ fn a_claim_that_needs_credentials_is_not_run_with_that_reason() {
 
 #[test]
 fn a_claim_that_needs_a_network_is_not_run_with_that_reason() {
+    if skip_without_sandbox("a_claim_that_needs_a_network_is_not_run_with_that_reason") {
+        return;
+    }
     let not_run = run_unmeasured(Unmeasured::NeedsNetwork);
     assert_eq!(*not_run.kind(), Unmeasured::NeedsNetwork);
     assert_eq!(not_run.to_string(), "not run: needs network");
@@ -156,6 +171,9 @@ fn a_claim_that_needs_a_network_is_not_run_with_that_reason() {
 
 #[test]
 fn a_plain_error_is_not_run_with_its_own_text() {
+    if skip_without_sandbox("a_plain_error_is_not_run_with_its_own_text") {
+        return;
+    }
     let why = Unmeasured::Broken("the count could not be read".to_string());
     let not_run = run_unmeasured(why.clone());
     assert_eq!(*not_run.kind(), why);
@@ -192,6 +210,9 @@ fn a_missing_binary_is_not_run_and_neither_closure_runs() {
 
 #[test]
 fn a_version_line_with_no_version_in_it_is_not_run() {
+    if skip_without_sandbox("a_version_line_with_no_version_in_it_is_not_run") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh has no number");
     let not_run = run(
@@ -207,6 +228,9 @@ fn a_version_line_with_no_version_in_it_is_not_run() {
 
 #[test]
 fn the_closures_get_the_bare_version_the_path_and_the_scratch_home() {
+    if skip_without_sandbox("the_closures_get_the_bare_version_the_path_and_the_scratch_home") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh-cli 4.5.6");
     let seen = RefCell::new(None);
@@ -248,6 +272,9 @@ fn run_or_panic_panics_with_the_not_run_reason() {
 
 #[test]
 fn run_or_panic_returns_the_fragment_when_the_probe_ran() {
+    if skip_without_sandbox("run_or_panic_returns_the_fragment_when_the_probe_ran") {
+        return;
+    }
     let scratch = ScratchHome::new().expect("scratch home");
     let bin = fake_harness(&scratch, "fakeh", "fakeh 1.2.3");
     let fragment = run_or_panic(

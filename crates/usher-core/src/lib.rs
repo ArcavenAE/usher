@@ -33,8 +33,8 @@ pub use listing::{
     SourceLister, SourceListing, SourceStatus, SystemRoot,
 };
 pub use map::{
-    NotObserved, ReadingMethod, ReadingStatus, SettingReading, SettingsMap, SettingsMapper,
-    SkippedLayer,
+    AppServer, LoadedSkill, NotObserved, ReadingMethod, ReadingStatus, SettingReading, SettingsMap,
+    SettingsMapper, SkippedLayer, TrustReading, TrustState,
 };
 pub use profile::{PROFILE_VERSION, render_behavioral_profile};
 pub use tools::{
