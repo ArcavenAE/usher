@@ -1106,24 +1106,6 @@ impl Store {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_wal_pragma_must_return_wal() {
-        require_wal("wal").expect("wal is the mode the open asks for");
-        for other in ["delete", "memory", "truncate", "persist", "off", ""] {
-            let err = require_wal(other).expect_err(other);
-            let shown = err.to_string();
-            assert!(shown.contains("journal mode"), "{other}: {shown}");
-            assert!(shown.contains("WAL"), "{other}: {shown}");
-            assert!(!err.step().is_empty() && !err.check().is_empty());
-            assert!(!err.status().is_empty() && !err.next_action().is_empty());
-        }
-    }
-}
-
 /// The platform whose state directory the resolver names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1206,4 +1188,22 @@ pub fn ensure_owned(dir: &Path, dir_uid: u32, current_uid: u32) -> Result<(), Us
         ),
         "use a state directory you own, or fix its owner yourself, then run the command again",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wal_pragma_must_return_wal() {
+        require_wal("wal").expect("wal is the mode the open asks for");
+        for other in ["delete", "memory", "truncate", "persist", "off", ""] {
+            let err = require_wal(other).expect_err(other);
+            let shown = err.to_string();
+            assert!(shown.contains("journal mode"), "{other}: {shown}");
+            assert!(shown.contains("WAL"), "{other}: {shown}");
+            assert!(!err.step().is_empty() && !err.check().is_empty());
+            assert!(!err.status().is_empty() && !err.next_action().is_empty());
+        }
+    }
 }
