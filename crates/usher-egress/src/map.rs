@@ -37,6 +37,10 @@ pub(crate) fn to_request(plan: &RequestPlan) -> Result<Request<()>, UsherError> 
 /// something the port did not list are turned off: its automatic headers and the
 /// proxy it would read from the environment.
 pub(crate) fn to_config(settings: &AgentSettings) -> Config {
+    // rustls 0.23.48 deprecated this because ring has no post-quantum key exchange. The allow
+    // changes nothing by itself. From 0.23.48 rustls also prefers P-384 over X25519 and P-256
+    // in ring's default order. Moving to another provider is a separate decision, not made here.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
