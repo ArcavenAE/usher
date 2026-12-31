@@ -170,6 +170,37 @@ fn an_interrupt_ignored_at_start_stays_ignored() {
     stays_ignored("INT", Signal::SIGINT);
 }
 
+#[test]
+#[ignore = "run by the test below as a usher signalled after its query"]
+fn child_idle_after_a_query() {
+    let Some(root) = std::env::var_os("USHER_SIGNAL_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
+    runner(root).run(&BREW, &[]).expect("an answer");
+    fs::write(root.join("answered"), "").expect("the mark");
+    thread::sleep(Duration::from_secs(5));
+}
+
+/// The signal probe must not leave a handler that takes this signal's default away.
+#[test]
+fn after_a_query_sigusr2_still_ends_usher() {
+    let scratch = ScratchHome::new().expect("a scratch home");
+    let root = scratch.root();
+    stub(root, "brew", "echo done");
+    let mut usher = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--ignored", "--exact", "child_idle_after_a_query"])
+        .env("USHER_SIGNAL_ROOT", root)
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("a child run");
+    until(|| root.join("answered").exists().then_some(())).expect("the query ran");
+    let id = i32::try_from(usher.id()).expect("a pid");
+    kill(Pid::from_raw(id), Signal::SIGUSR2).expect("the signal is sent");
+    let status = usher.wait().expect("the child ends");
+    assert_eq!(status.signal(), Some(Signal::SIGUSR2 as i32), "{status:?}");
+}
+
 /// Guards against blocking signals in usher, which a child would inherit.
 #[test]
 fn a_query_starts_with_no_signal_blocked() {
