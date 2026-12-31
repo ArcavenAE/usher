@@ -9,6 +9,10 @@
 //! group is killed. Because the group is not the terminal's, an interrupt typed at usher
 //! does not reach a running command, and a descendant that leaves the group is not
 //! stopped.
+//!
+//! From the first command on, SIGINT, SIGTERM and SIGHUP are caught: the groups of the
+//! children then running are killed and the process ends as the signal would have ended
+//! it, also when the signal was ignored before. SIGKILL cannot be caught.
 
 #![forbid(unsafe_code)]
 // This crate is the one place that may name `std::process::Command`: the workspace
@@ -20,11 +24,14 @@
 )]
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Mutex, MutexGuard, OnceLock, PoisonError,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -38,6 +45,11 @@ use rustix::{
     process::{WaitId, WaitIdOptions, waitid},
 };
 use serde_json::{Value, json};
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    iterator::Signals,
+    low_level::emulate_default_handler,
+};
 
 use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
@@ -184,15 +196,13 @@ impl Runner for ProcessRunner {
         command.current_dir("/");
         // A group of its own, led by the child, so a timeout can stop what it started.
         command.process_group(0);
-        let mut child = command
-            .spawn()
+        let mut group = Group::start(&mut command)
             .map_err(|e| format!("the command `{text}` could not start: {e}"))?;
-        let Some(pipe) = child.stdout.take() else {
-            stop(&mut child);
+        let Some(pipe) = group.child().and_then(|child| child.stdout.take()) else {
             return Err(format!("the command `{text}` gave no standard output"));
         };
-        let (status, stdout) = finish(&mut child, pipe, self.limit)
-            .map_err(|why| format!("the command `{text}` {why}"))?;
+        let (status, stdout) =
+            finish(group, pipe, self.limit).map_err(|why| format!("the command `{text}` {why}"))?;
         let status = status
             .code()
             .ok_or_else(|| format!("the command `{text}` ended without an exit status"))?;
@@ -204,13 +214,13 @@ impl Runner for ProcessRunner {
 }
 
 /// Reads the child's standard output to its end, up to [`OUTPUT_LIMIT`], and waits for it
-/// to exit, both within `limit`. Otherwise the child's group is stopped and the reason is
-/// returned.
+/// to exit, both within `limit`. Otherwise the reason is returned, and dropping `group`
+/// stops the child.
 ///
 /// The exit is seen without reaping, so every signal to the group is sent while the group
 /// id is still the child's own. Once it has exited, what it left in its group is killed.
 fn finish(
-    child: &mut Child,
+    mut group: Group,
     mut pipe: ChildStdout,
     limit: Duration,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
@@ -229,51 +239,83 @@ fn finish(
     let timed_out = || format!("timed out after {limit:?}");
     let stdout = match receiver.recv_timeout(limit) {
         Ok(Ok(bytes)) if bytes.len() as u64 > OUTPUT_LIMIT => {
-            stop(child);
             return Err(format!("printed more than {OUTPUT_LIMIT} bytes"));
         }
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => {
-            stop(child);
-            return Err(format!("output could not be read: {err}"));
-        }
-        Err(_) => {
-            stop(child);
-            return Err(timed_out());
-        }
+        Ok(Err(err)) => return Err(format!("output could not be read: {err}")),
+        Err(_) => return Err(timed_out()),
     };
+    let gone = || "could not be waited for: it is no longer running".to_string();
+    let child = group.child().ok_or_else(gone)?;
     let id = WaitId::Pid(rustix::process::Pid::from_child(child));
     let peek = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
     loop {
         match waitid(id.clone(), peek) {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                stop(child);
-                return Err(timed_out());
-            }
+            Ok(None) => return Err(timed_out()),
             Err(Errno::INTR) => {}
             Err(err) => {
                 // With no such child there is nothing that may be signalled.
-                if err != Errno::CHILD {
-                    stop(child);
+                if err == Errno::CHILD {
+                    group.forget();
                 }
                 return Err(format!("could not be waited for: {err}"));
             }
         }
     }
-    kill_group(child);
-    match child.wait() {
+    match group.end() {
         Ok(status) => Ok((status, stdout)),
         Err(err) => Err(format!("could not be waited for: {err}")),
     }
 }
 
-/// Kills the child's process group. It must be called only on a child not yet reaped.
-fn kill_group(child: &Child) {
-    // The group's id is the child's process id. 0 and 1 and usher's own group are never
-    // signalled.
-    if let Ok(id) = i32::try_from(child.id()) {
+/// The leader ids of the children now running. The lock is held over a spawn and its
+/// record, and over a removal and its reap, so a listed group's leader is never reaped.
+static GROUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn groups() -> MutexGuard<'static, Vec<u32>> {
+    GROUPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts, once, the thread that takes the signals. It registers them itself, so none is
+/// caught with no thread to act on it.
+fn watch_signals() -> io::Result<()> {
+    static WATCH: OnceLock<Result<(), String>> = OnceLock::new();
+    WATCH
+        .get_or_init(|| {
+            let (ready, registered) = mpsc::channel();
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut signals = match Signals::new([SIGINT, SIGTERM, SIGHUP]) {
+                        Ok(signals) => signals,
+                        Err(err) => {
+                            let _ = ready.send(Err(err.to_string()));
+                            return;
+                        }
+                    };
+                    let _ = ready.send(Ok(()));
+                    for signal in signals.forever() {
+                        // Held to the end, so nothing is spawned or reaped from here on.
+                        let groups = groups();
+                        for &id in groups.iter() {
+                            kill_group(id);
+                        }
+                        let _ = emulate_default_handler(signal);
+                    }
+                })
+                .map_err(|err| err.to_string())?;
+            registered.recv().map_err(|err| err.to_string())?
+        })
+        .clone()
+        .map_err(|err| io::Error::other(format!("signals could not be caught: {err}")))
+}
+
+/// Kills the process group led by `id`. It must be called only while that leader is not
+/// yet reaped.
+fn kill_group(id: u32) {
+    // 0 and 1 and usher's own group are never signalled.
+    if let Ok(id) = i32::try_from(id) {
         let group = Pid::from_raw(id);
         if id > 1 && group != getpgrp() {
             // An error means nothing in the group is left to signal.
@@ -282,12 +324,49 @@ fn kill_group(child: &Child) {
     }
 }
 
-/// Kills the child's process group and then reaps the child. It must be called only on a
-/// child not yet reaped.
-fn stop(child: &mut Child) {
-    kill_group(child);
-    let _ = child.kill();
-    let _ = child.wait();
+/// A child that leads its own process group, listed in [`GROUPS`] until it is reaped.
+/// Dropping it, on a panic too, kills the group and reaps the child.
+struct Group(Option<Child>);
+
+impl Group {
+    fn start(command: &mut Command) -> io::Result<Self> {
+        watch_signals()?;
+        let mut groups = groups();
+        let child = command.spawn()?;
+        groups.push(child.id());
+        drop(groups);
+        Ok(Self(Some(child)))
+    }
+
+    fn child(&mut self) -> Option<&mut Child> {
+        self.0.as_mut()
+    }
+
+    /// Kills the group and then reaps the child.
+    fn end(&mut self) -> io::Result<ExitStatus> {
+        let mut groups = groups();
+        let Some(mut child) = self.0.take() else {
+            return Err(io::Error::other("the child is already reaped"));
+        };
+        kill_group(child.id());
+        let _ = child.kill();
+        groups.retain(|&id| id != child.id());
+        child.wait()
+    }
+
+    /// Unlists a child that is not ours to signal.
+    fn forget(&mut self) {
+        let mut groups = groups();
+        if let Some(child) = self.0.take() {
+            groups.retain(|&id| id != child.id());
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
 }
 
 impl AppServer for ProcessRunner {
@@ -327,25 +406,10 @@ impl AppServer for ProcessRunner {
         // Its own group, stopped as a group. A helper that makes a group of its own,
         // as codex's git helper does, is not reached by this.
         command.process_group(0);
-        let child = command
-            .spawn()
+        let mut group = Group::start(&mut command)
             .map_err(|e| format!("the app server could not start: {}", e.kind()))?;
-        let mut group = Group(child);
-        converse(&mut group.0, requests, Instant::now() + deadline)
-    }
-}
-
-/// A child that leads its own process group. Dropping it, on a panic too, kills the group
-/// and reaps the child.
-struct Group(Child);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Ok(group) = i32::try_from(self.0.id()) {
-            // Fails only when the whole group has already exited.
-            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-        }
-        let _ = self.0.wait();
+        let child = group.child().ok_or("the app server is not running")?;
+        converse(child, requests, Instant::now() + deadline)
     }
 }
 
@@ -469,7 +533,7 @@ mod guard_tests {
         let child = command.spawn().expect("sleep");
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
         let panicked = std::panic::catch_unwind(move || {
-            let _group = Group(child);
+            let _group = Group(Some(child));
             panic!("in the exchange");
         });
         assert!(panicked.is_err());

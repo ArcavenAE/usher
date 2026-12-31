@@ -3,6 +3,9 @@
 //! a child, so the signal reaches no other test. Every program is a stub script in a
 //! scratch home, and every sleep ends by itself.
 
+// The interrupted usher has to be a process of its own, and this is the runner's crate.
+#![allow(clippy::disallowed_types)]
+
 use std::{
     fs,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
@@ -64,9 +67,9 @@ fn child_with_a_stuck_app_server() {
     let _ = runner(root).exchange(&[], &[], Duration::from_secs(8));
 }
 
-/// Runs `child`, waits for the program `name` to start, sends SIGINT to the child and
-/// checks both ends.
-fn interrupt(child: &str, name: &str) {
+/// Runs `child`, waits for the program `name` to start, sends `signal` to the child
+/// and checks both ends.
+fn interrupt(child: &str, name: &str, signal: Signal) {
     let scratch = ScratchHome::new().expect("a scratch home");
     let root = scratch.root();
     let pid_file = root.join("own.pid");
@@ -88,21 +91,31 @@ fn interrupt(child: &str, name: &str) {
     let started = until(|| fs::read_to_string(&pid_file).ok()).expect("the program started");
     let started = Pid::from_raw(started.trim().parse().expect("a pid"));
     let id = i32::try_from(usher.id()).expect("a pid");
-    kill(Pid::from_raw(id), Signal::SIGINT).expect("the interrupt is sent");
+    kill(Pid::from_raw(id), signal).expect("the interrupt is sent");
     let status = usher.wait().expect("the child ends");
     let gone = until(|| kill(started, None).is_err().then_some(()));
     assert!(gone.is_some(), "the program outlived the interrupted usher");
-    assert_eq!(status.signal(), Some(Signal::SIGINT as i32), "{status:?}");
+    assert_eq!(status.signal(), Some(signal as i32), "{status:?}");
 }
 
 #[test]
 fn an_interrupt_during_a_query_stops_it_and_ends_usher_by_the_signal() {
-    interrupt("child_with_a_stuck_query", "brew");
+    interrupt("child_with_a_stuck_query", "brew", Signal::SIGINT);
 }
 
 #[test]
 fn an_interrupt_during_an_app_server_exchange_stops_it_and_ends_usher_by_the_signal() {
-    interrupt("child_with_a_stuck_app_server", "codex");
+    interrupt("child_with_a_stuck_app_server", "codex", Signal::SIGINT);
+}
+
+#[test]
+fn a_termination_during_a_query_stops_it_and_ends_usher_by_the_signal() {
+    interrupt("child_with_a_stuck_query", "brew", Signal::SIGTERM);
+}
+
+#[test]
+fn a_hangup_during_a_query_stops_it_and_ends_usher_by_the_signal() {
+    interrupt("child_with_a_stuck_query", "brew", Signal::SIGHUP);
 }
 
 /// Guards against blocking signals in usher, which a child would inherit.
