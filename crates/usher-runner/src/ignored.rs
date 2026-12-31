@@ -17,7 +17,8 @@ pub(crate) fn not_ignored() -> io::Result<Vec<i32>> {
     // ignored signal that is blocked stays pending, and the probe would miss it.
     let ignored = match fs::read_to_string("/proc/self/status") {
         Ok(status) => parse_sig_ign(&status)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => probe()?,
+        // The probe is right on macOS only. Anywhere else a missing file is an error.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && cfg!(target_os = "macos") => probe()?,
         Err(err) => return Err(err),
     };
     Ok(CAUGHT
@@ -43,9 +44,7 @@ fn parse_sig_ign(status: &str) -> io::Result<u64> {
 /// For macOS, which drops an ignored signal even while it is blocked: a thread of its own
 /// blocks the signals, raises each at itself and reads what arrives. SIGWINCH is raised
 /// too, as the mark that ends the read. It has a handler first, so it is never ignored,
-/// and its default is to do nothing, so the handler takes nothing away. On a Linux with no
-/// `/proc` an ignored signal stays pending, so this reads it as not ignored and it is
-/// caught.
+/// and its default is to do nothing, so the handler takes nothing away.
 fn probe() -> io::Result<u64> {
     signal_hook::flag::register(Signal::SIGWINCH as i32, Arc::new(AtomicBool::new(false)))?;
     let read = thread::Builder::new().spawn(|| -> nix::Result<u64> {
