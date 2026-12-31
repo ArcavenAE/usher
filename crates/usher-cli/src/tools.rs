@@ -436,6 +436,18 @@ fn no_installer_row(spec: &ToolSpec) -> ToolRow {
 /// Reads every tool from the installer that owns it, one row per installed entry of a
 /// name, or one row for a name with none installed.
 pub fn read_tools(specs: &[ToolSpec], paths: &InstallerPaths) -> Vec<ToolRow> {
+    read_tools_recorded(specs, paths)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// [`read_tools`], each row with the installer record it was read for. A row for a tool
+/// with no recorded installer, or for a directory that could not be read, has none.
+pub(crate) fn read_tools_recorded(
+    specs: &[ToolSpec],
+    paths: &InstallerPaths,
+) -> Vec<(ToolRow, Option<Recorded>)> {
     let mut names: Vec<&str> = Vec::new();
     for spec in specs {
         if !names.contains(&spec.name) {
@@ -445,10 +457,10 @@ pub fn read_tools(specs: &[ToolSpec], paths: &InstallerPaths) -> Vec<ToolRow> {
     let mut rows = Vec::new();
     for name in names {
         let mut found = Vec::new();
-        let mut first_missing: Option<ToolRow> = None;
+        let mut first_missing: Option<(ToolRow, Option<Recorded>)> = None;
         for spec in specs.iter().filter(|spec| spec.name == name) {
             let Some(recorded) = spec.install else {
-                found.push(no_installer_row(spec));
+                found.push((no_installer_row(spec), None));
                 continue;
             };
             let read = match recorded.installer {
@@ -457,9 +469,9 @@ pub fn read_tools(specs: &[ToolSpec], paths: &InstallerPaths) -> Vec<ToolRow> {
             };
             for row in read {
                 if row.state == InstallState::Missing {
-                    first_missing.get_or_insert(row);
+                    first_missing.get_or_insert((row, Some(recorded)));
                 } else {
-                    found.push(row);
+                    found.push((row, Some(recorded)));
                 }
             }
         }
@@ -468,17 +480,18 @@ pub fn read_tools(specs: &[ToolSpec], paths: &InstallerPaths) -> Vec<ToolRow> {
         }
         rows.extend(found);
     }
-    rows.extend(unreadable_formula_rows(specs, paths));
+    let mut unreadable = unreadable_formula_rows(specs, paths);
     if let Some(brew) = &paths.brew {
-        rows.extend(unreadable_directory_row(
+        unreadable.extend(unreadable_directory_row(
             "brew",
             &brew.prefix.join("Cellar"),
         ));
     }
-    rows.extend(unreadable_directory_row(
+    unreadable.extend(unreadable_directory_row(
         "mise",
         &paths.mise_data.join("installs"),
     ));
-    rows.extend(backend_error_rows(paths));
+    unreadable.extend(backend_error_rows(paths));
+    rows.extend(unreadable.into_iter().map(|row| (row, None)));
     rows
 }

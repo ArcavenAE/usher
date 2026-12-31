@@ -33,6 +33,11 @@ const KOS: Recorded = Recorded {
     installer: Installer::Brew,
     package: "arcavenae/tap/kos",
 };
+/// A formula of brew's own core tap, which the API cache covers.
+const CORE: Recorded = Recorded {
+    installer: Installer::Brew,
+    package: "block-goose-cli",
+};
 const CODEX: Recorded = Recorded {
     installer: Installer::Mise,
     package: "codex",
@@ -225,6 +230,16 @@ fn brew_row(runner: &FakeRunner, cache: &FakeCache) -> ToolRow {
     )
 }
 
+fn core_row(runner: &FakeRunner, cache: &FakeCache) -> ToolRow {
+    one(
+        installed_row("sideshow", "1.2.0"),
+        CORE,
+        CheckSwitch::On,
+        runner,
+        cache,
+    )
+}
+
 fn mise_row(installed: &str, answer: Result<RunOutput, String>) -> (ToolRow, FakeRunner) {
     let runner = FakeRunner::mise_answering("codex", answer);
     let row = one(
@@ -269,7 +284,7 @@ fn a_brew_tool_listed_while_the_api_cache_is_fresh_reads_behind_with_the_update_
 #[test]
 fn a_brew_tool_not_listed_while_the_api_cache_is_fresh_reads_current_with_no_command() {
     let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
-    let row = brew_row(&runner, &FakeCache::fresh());
+    let row = core_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Current);
     assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
     assert!(row.hint.is_none(), "a current tool needs no command");
@@ -281,7 +296,7 @@ fn a_cache_one_second_under_the_bound_is_fresh() {
     // under the bound is fresh (Library/Homebrew/api.rb, `skip_download?`).
     let runner = FakeRunner::brew_printing(BREW_NOTHING_OUTDATED);
     let cache = FakeCache::aged(BOUND - Duration::from_secs(1));
-    let row = brew_row(&runner, &cache);
+    let row = core_row(&runner, &cache);
     assert_eq!(row.verdict, Verdict::Current);
     assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
 }
@@ -350,10 +365,10 @@ fn the_brew_cache_is_read_once_at_the_path_the_check_was_given() {
         "brew is asked once, not once per row"
     );
     assert_eq!(rows[0].verdict, Verdict::Behind);
-    assert_eq!(
-        rows[1].verdict,
-        Verdict::Current,
-        "kos is not in a fresh brew list"
+    assert!(
+        matches!(rows[1].verdict, Verdict::Unknown(_)),
+        "a tap formula brew does not list proves nothing: {:?}",
+        rows[1].verdict
     );
 }
 
@@ -363,15 +378,16 @@ fn a_tap_formula_is_matched_by_its_full_name_as_brew_prints_it() {
     let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
     let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Behind);
-    // The same short name under another tap is another formula.
+    // The same short name under another tap is another formula, and an unlisted tap
+    // formula reads unknown: brew's API cache does not cover taps.
     let runner = FakeRunner::brew_printing(BREW_OTHER_TAP_OUTDATED);
     let row = brew_row(&runner, &FakeCache::fresh());
-    assert_eq!(
-        row.verdict,
-        Verdict::Current,
-        "a formula of another tap does not make this one behind"
+    assert!(
+        matches!(row.verdict, Verdict::Unknown(_)),
+        "{:?}",
+        row.verdict
     );
-    assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
+    assert!(matches!(row.current, Reading::Unknown(_)));
 }
 
 #[test]
@@ -784,7 +800,7 @@ fn the_standard_brew_source_reads_a_cache_just_under_the_bound_fresh_and_at_the_
         let cache = FakeCache::aged(Duration::from_secs(secs));
         let api = BrewApi::standard(&cache, path);
         let rows = check_rows(
-            vec![(installed_row("sideshow", "1.2.0"), SIDESHOW)],
+            vec![(installed_row("sideshow", "1.2.0"), CORE)],
             CheckSwitch::On,
             &runner,
             &api,

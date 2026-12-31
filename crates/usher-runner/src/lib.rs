@@ -4,6 +4,15 @@
 //! It refuses any command outside the allowed invocations before it spawns, starts the
 //! child without a shell, and hands the child a cleared environment plus a named
 //! allowlist and the pairs the caller passes.
+//!
+//! Each command runs in its own process group under a time limit. Past the limit the
+//! group is killed. Because the group is not the terminal's, an interrupt typed at usher
+//! does not reach a running command, and a descendant that leaves the group is not
+//! stopped.
+//!
+//! From the first command on, those of SIGINT, SIGTERM and SIGHUP that were not ignored
+//! are caught: the groups of the children then running are killed and the process ends as
+//! the signal would have ended it. An ignored one stays ignored. SIGKILL cannot be caught.
 
 #![forbid(unsafe_code)]
 // This crate is the one place that may name `std::process::Command`: the workspace
@@ -14,21 +23,31 @@
     reason = "usher-runner is the one production spawner"
 )]
 
+mod ignored;
+
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
+    sync::{
+        Mutex, MutexGuard, OnceLock, PoisonError,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use nix::{
     sys::signal::{Signal, killpg},
-    unistd::Pid,
+    unistd::{Pid, getpgrp},
+};
+use rustix::{
+    io::Errno,
+    process::{WaitId, WaitIdOptions, waitid},
 };
 use serde_json::{Value, json};
+use signal_hook::{iterator::Signals, low_level::emulate_default_handler};
 
 use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
@@ -104,17 +123,35 @@ fn is_name(argument: &str) -> bool {
     !argument.is_empty() && !argument.starts_with('-')
 }
 
+/// How long one installer query may take (director's ruling under story 2.1). A chosen
+/// value, not a measured one. It is not a setting.
+pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(10);
+
 /// Runs allowed commands as child processes.
 #[derive(Debug, Clone)]
 pub struct ProcessRunner {
     parent: Vec<(String, String)>,
+    limit: Duration,
 }
 
 impl ProcessRunner {
     /// A runner that copies the allowlisted names out of `parent`, the environment the
     /// caller names as inherited.
     pub fn with_parent_environment(parent: Vec<(String, String)>) -> Self {
-        Self { parent }
+        Self {
+            parent,
+            limit: QUERY_TIME_LIMIT,
+        }
+    }
+
+    /// The same runner with a different limit, so a test need not wait for the real one.
+    pub fn with_time_limit(self, limit: Duration) -> Self {
+        Self { limit, ..self }
+    }
+
+    /// How long one query of this runner may take.
+    pub fn time_limit(&self) -> Duration {
+        self.limit
     }
 
     /// A runner whose inherited environment is this process's own. Only the allowlisted
@@ -152,17 +189,188 @@ impl Runner for ProcessRunner {
         }
         command.stdin(Stdio::null());
         command.stderr(Stdio::null());
-        let output = command
-            .output()
+        command.stdout(Stdio::piped());
+        // One fixed directory, so a project file in the caller's cannot change an answer.
+        command.current_dir("/");
+        // A group of its own, led by the child, so a timeout can stop what it started.
+        command.process_group(0);
+        let mut group = Group::start(&mut command)
             .map_err(|e| format!("the command `{text}` could not start: {e}"))?;
-        let status = output
-            .status
+        let Some(pipe) = group.child().and_then(|child| child.stdout.take()) else {
+            return Err(format!("the command `{text}` gave no standard output"));
+        };
+        let (status, stdout) =
+            finish(group, pipe, self.limit).map_err(|why| format!("the command `{text}` {why}"))?;
+        let status = status
             .code()
             .ok_or_else(|| format!("the command `{text}` ended without an exit status"))?;
         Ok(RunOutput {
             status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
         })
+    }
+}
+
+/// Reads the child's standard output to its end, up to [`OUTPUT_LIMIT`], and waits for it
+/// to exit, both within `limit`. Otherwise the reason is returned, and dropping `group`
+/// stops the child.
+///
+/// The exit is seen without reaping, so every signal to the group is sent while the group
+/// id is still the child's own. Once it has exited, what it left in its group is killed.
+fn finish(
+    mut group: Group,
+    mut pipe: ChildStdout,
+    limit: Duration,
+) -> Result<(ExitStatus, Vec<u8>), String> {
+    let deadline = Instant::now() + limit;
+    let (sender, receiver) = mpsc::channel();
+    // Not joined: a descendant that left the group could hold the pipe open for good.
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = (&mut pipe)
+            .take(OUTPUT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        // The receiver is gone when the query has already timed out.
+        let _ = sender.send(read);
+    });
+    let timed_out = || format!("timed out after {limit:?}");
+    let stdout = match receiver.recv_timeout(limit) {
+        Ok(Ok(bytes)) if bytes.len() as u64 > OUTPUT_LIMIT => {
+            return Err(format!("printed more than {OUTPUT_LIMIT} bytes"));
+        }
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(format!("output could not be read: {err}")),
+        Err(_) => return Err(timed_out()),
+    };
+    let gone = || "could not be waited for: it is no longer running".to_string();
+    let child = group.child().ok_or_else(gone)?;
+    let id = WaitId::Pid(rustix::process::Pid::from_child(child));
+    let peek = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    loop {
+        match waitid(id.clone(), peek) {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => return Err(timed_out()),
+            Err(Errno::INTR) => {}
+            Err(err) => {
+                // With no such child there is nothing that may be signalled.
+                if err == Errno::CHILD {
+                    group.forget();
+                }
+                return Err(format!("could not be waited for: {err}"));
+            }
+        }
+    }
+    match group.end() {
+        Ok(status) => Ok((status, stdout)),
+        Err(err) => Err(format!("could not be waited for: {err}")),
+    }
+}
+
+/// The leader ids of the children now running. The lock is held over a spawn and its
+/// record, and over a kill and its removal, which comes before the reap, so a listed
+/// group's leader is never reaped.
+static GROUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn groups() -> MutexGuard<'static, Vec<u32>> {
+    GROUPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts, once, the thread that takes the signals. It registers them itself, so none is
+/// caught with no thread to act on it.
+fn watch_signals() -> io::Result<()> {
+    static WATCH: OnceLock<Result<(), String>> = OnceLock::new();
+    WATCH
+        .get_or_init(|| {
+            let wanted = ignored::not_ignored().map_err(|err| err.to_string())?;
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let (ready, registered) = mpsc::channel();
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut signals = match Signals::new(wanted) {
+                        Ok(signals) => signals,
+                        Err(err) => {
+                            let _ = ready.send(Err(err.to_string()));
+                            return;
+                        }
+                    };
+                    let _ = ready.send(Ok(()));
+                    for signal in signals.forever() {
+                        // Held to the end, so nothing is spawned or reaped from here on.
+                        let groups = groups();
+                        for &id in groups.iter() {
+                            kill_group(id);
+                        }
+                        let _ = emulate_default_handler(signal);
+                    }
+                })
+                .map_err(|err| err.to_string())?;
+            registered.recv().map_err(|err| err.to_string())?
+        })
+        .clone()
+        .map_err(|err| io::Error::other(format!("signals could not be caught: {err}")))
+}
+
+/// Kills the process group led by `id`. It must be called only while that leader is not
+/// yet reaped.
+fn kill_group(id: u32) {
+    // 0 and 1 and usher's own group are never signalled.
+    if let Ok(id) = i32::try_from(id) {
+        let group = Pid::from_raw(id);
+        if id > 1 && group != getpgrp() {
+            // An error means nothing in the group is left to signal.
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// A child that leads its own process group, listed in [`GROUPS`] until it is reaped.
+/// Dropping it, on a panic too, kills the group and reaps the child.
+struct Group(Option<Child>);
+
+impl Group {
+    fn start(command: &mut Command) -> io::Result<Self> {
+        watch_signals()?;
+        let mut groups = groups();
+        let child = command.spawn()?;
+        groups.push(child.id());
+        drop(groups);
+        Ok(Self(Some(child)))
+    }
+
+    fn child(&mut self) -> Option<&mut Child> {
+        self.0.as_mut()
+    }
+
+    /// Kills the group and then reaps the child.
+    fn end(&mut self) -> io::Result<ExitStatus> {
+        let Some(mut child) = self.0.take() else {
+            return Err(io::Error::other("the child is already reaped"));
+        };
+        let mut groups = groups();
+        kill_group(child.id());
+        let _ = child.kill();
+        groups.retain(|&id| id != child.id());
+        // Unlisted, so the signal thread no longer needs to be held off.
+        drop(groups);
+        child.wait()
+    }
+
+    /// Unlists a child that is not ours to signal.
+    fn forget(&mut self) {
+        let mut groups = groups();
+        if let Some(child) = self.0.take() {
+            groups.retain(|&id| id != child.id());
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = self.end();
     }
 }
 
@@ -203,25 +411,10 @@ impl AppServer for ProcessRunner {
         // Its own group, stopped as a group. A helper that makes a group of its own,
         // as codex's git helper does, is not reached by this.
         command.process_group(0);
-        let child = command
-            .spawn()
+        let mut group = Group::start(&mut command)
             .map_err(|e| format!("the app server could not start: {}", e.kind()))?;
-        let mut group = Group(child);
-        converse(&mut group.0, requests, Instant::now() + deadline)
-    }
-}
-
-/// A child that leads its own process group. Dropping it, on a panic too, kills the group
-/// and reaps the child.
-struct Group(Child);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Ok(group) = i32::try_from(self.0.id()) {
-            // Fails only when the whole group has already exited.
-            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-        }
-        let _ = self.0.wait();
+        let child = group.child().ok_or("the app server is not running")?;
+        converse(child, requests, Instant::now() + deadline)
     }
 }
 
@@ -229,6 +422,8 @@ impl Drop for Group {
 /// bound what a server can make usher hold.
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
 const QUEUE: usize = 4;
+/// The most a query may print.
+const OUTPUT_LIMIT: u64 = LINE_LIMIT;
 
 /// The server's lines, read on a thread of their own. `None` is a line over the limit.
 fn read_lines(output: impl Read + Send + 'static) -> mpsc::Receiver<Option<String>> {
@@ -343,7 +538,7 @@ mod guard_tests {
         let child = command.spawn().expect("sleep");
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
         let panicked = std::panic::catch_unwind(move || {
-            let _group = Group(child);
+            let _group = Group(Some(child));
             panic!("in the exchange");
         });
         assert!(panicked.is_err());
