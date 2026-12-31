@@ -118,6 +118,57 @@ fn a_hangup_during_a_query_stops_it_and_ends_usher_by_the_signal() {
     interrupt("child_with_a_stuck_query", "brew", Signal::SIGHUP);
 }
 
+#[test]
+#[ignore = "run by the tests below as a usher started with a signal ignored"]
+fn child_with_a_slow_query() {
+    let Some(root) = std::env::var_os("USHER_SIGNAL_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
+    let out = runner(root).run(&BREW, &[]).map(|out| out.stdout);
+    assert_eq!(out, Ok("done\n".to_string()));
+}
+
+/// Starts a usher with `signal` ignored, sends it that signal during a query, and checks
+/// that the query finishes and usher ends normally.
+fn stays_ignored(trap: &str, signal: Signal) {
+    let scratch = ScratchHome::new().expect("a scratch home");
+    let root = scratch.root();
+    let pid_file = root.join("own.pid");
+    stub(
+        root,
+        "brew",
+        &format!(
+            "echo $$ > '{0}.tmp'\n/bin/mv '{0}.tmp' '{0}'\n/bin/sleep 1\necho done",
+            pid_file.display()
+        ),
+    );
+    let mut usher = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("trap '' {trap}; exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().expect("this test binary"))
+        .args(["--ignored", "--exact", "child_with_a_slow_query"])
+        .env("USHER_SIGNAL_ROOT", root)
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("a child run");
+    until(|| fs::read_to_string(&pid_file).ok()).expect("the program started");
+    let id = i32::try_from(usher.id()).expect("a pid");
+    kill(Pid::from_raw(id), signal).expect("the signal is sent");
+    let status = usher.wait().expect("the child ends");
+    assert!(status.success(), "{status:?}");
+}
+
+#[test]
+fn a_hangup_ignored_at_start_stays_ignored() {
+    stays_ignored("HUP", Signal::SIGHUP);
+}
+
+#[test]
+fn an_interrupt_ignored_at_start_stays_ignored() {
+    stays_ignored("INT", Signal::SIGINT);
+}
+
 /// Guards against blocking signals in usher, which a child would inherit.
 #[test]
 fn a_query_starts_with_no_signal_blocked() {
