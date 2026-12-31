@@ -10,9 +10,9 @@
 //! does not reach a running command, and a descendant that leaves the group is not
 //! stopped.
 //!
-//! From the first command on, SIGINT, SIGTERM and SIGHUP are caught: the groups of the
-//! children then running are killed and the process ends as the signal would have ended
-//! it, also when the signal was ignored before. SIGKILL cannot be caught.
+//! From the first command on, those of SIGINT, SIGTERM and SIGHUP that were not ignored
+//! are caught: the groups of the children then running are killed and the process ends as
+//! the signal would have ended it. An ignored one stays ignored. SIGKILL cannot be caught.
 
 #![forbid(unsafe_code)]
 // This crate is the one place that may name `std::process::Command`: the workspace
@@ -22,6 +22,8 @@
     clippy::disallowed_types,
     reason = "usher-runner is the one production spawner"
 )]
+
+mod ignored;
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -45,11 +47,7 @@ use rustix::{
     process::{WaitId, WaitIdOptions, waitid},
 };
 use serde_json::{Value, json};
-use signal_hook::{
-    consts::{SIGHUP, SIGINT, SIGTERM},
-    iterator::Signals,
-    low_level::emulate_default_handler,
-};
+use signal_hook::{iterator::Signals, low_level::emulate_default_handler};
 
 use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
 
@@ -271,7 +269,8 @@ fn finish(
 }
 
 /// The leader ids of the children now running. The lock is held over a spawn and its
-/// record, and over a removal and its reap, so a listed group's leader is never reaped.
+/// record, and over a kill and its removal, which comes before the reap, so a listed
+/// group's leader is never reaped.
 static GROUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn groups() -> MutexGuard<'static, Vec<u32>> {
@@ -284,10 +283,14 @@ fn watch_signals() -> io::Result<()> {
     static WATCH: OnceLock<Result<(), String>> = OnceLock::new();
     WATCH
         .get_or_init(|| {
+            let wanted = ignored::not_ignored().map_err(|err| err.to_string())?;
+            if wanted.is_empty() {
+                return Ok(());
+            }
             let (ready, registered) = mpsc::channel();
             thread::Builder::new()
                 .spawn(move || {
-                    let mut signals = match Signals::new([SIGINT, SIGTERM, SIGHUP]) {
+                    let mut signals = match Signals::new(wanted) {
                         Ok(signals) => signals,
                         Err(err) => {
                             let _ = ready.send(Err(err.to_string()));
@@ -344,13 +347,15 @@ impl Group {
 
     /// Kills the group and then reaps the child.
     fn end(&mut self) -> io::Result<ExitStatus> {
-        let mut groups = groups();
         let Some(mut child) = self.0.take() else {
             return Err(io::Error::other("the child is already reaped"));
         };
+        let mut groups = groups();
         kill_group(child.id());
         let _ = child.kill();
         groups.retain(|&id| id != child.id());
+        // Unlisted, so the signal thread no longer needs to be held off.
+        drop(groups);
         child.wait()
     }
 

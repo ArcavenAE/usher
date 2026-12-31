@@ -69,6 +69,7 @@ fn child_with_a_stuck_app_server() {
 
 /// Runs `child`, waits for the program `name` to start, sends `signal` to the child
 /// and checks both ends.
+/// It needs these signals not ignored in the shell that runs it.
 fn interrupt(child: &str, name: &str, signal: Signal) {
     let scratch = ScratchHome::new().expect("a scratch home");
     let root = scratch.root();
