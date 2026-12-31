@@ -102,8 +102,11 @@ fn run_child_with_mise(
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("bin");
     let log = root.join("asked.log");
+    // The fake brew sits under the prefix whose files are read, as the check requires.
+    let brew_bin = brew.join("bin");
+    fs::create_dir_all(&brew_bin).expect("brew bin");
     script(
-        &bin,
+        &brew_bin,
         "brew",
         &log,
         r#"{"formulae":[{"name":"block-goose-cli","current_version":"1.3.0"}]}"#,
@@ -122,7 +125,10 @@ fn run_child_with_mise(
         .args(["--ignored", "--exact", "child_runs_tools", "--nocapture"])
         .env_clear()
         .env("HOME", &home)
-        .env("PATH", &bin)
+        .env(
+            "PATH",
+            std::env::join_paths([&brew_bin, &bin]).expect("PATH"),
+        )
         .env("HOMEBREW_REPOSITORY", &brew)
         .env("HOMEBREW_PREFIX", &brew)
         .env("HOMEBREW_CACHE", &cache)

@@ -291,6 +291,11 @@ fn brew_row(row: ToolRow, recorded: Recorded, installed: &str, answer: &BrewAnsw
         BrewAnswer::Listed(listed) => {
             match listed.iter().find(|(name, _)| name == recorded.package) {
                 Some((_, newest)) => behind(row, Installer::Brew, recorded.package, newest.clone()),
+                // A tap formula. The age checked is that of brew's core API cache.
+                None if recorded.package.contains('/') => unknown(
+                    row,
+                    "brew did not list it, and a tap checkout may be old, so that proves nothing",
+                ),
                 None => current(row, installed.to_string()),
             }
         }

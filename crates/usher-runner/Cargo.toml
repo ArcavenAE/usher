@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 nix = { workspace = true, features = ["signal"] }
+rustix.workspace = true
 usher-core.workspace = true
 serde_json.workspace = true
 

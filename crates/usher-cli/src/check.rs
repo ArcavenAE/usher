@@ -6,14 +6,16 @@
 //! this module writes nothing.
 
 use std::{
+    ffi::OsStr,
     fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use usher_core::{
-    ApiCache, BEHIND_CHECK_KEY, BrewApi, CheckSwitch, Runner, ToolRow, UsherError, check_rows,
-    render_rows, resolve_switch,
+    ApiCache, BEHIND_CHECK_KEY, BrewApi, CheckSwitch, InstallState, Installer, Reading, Runner,
+    ToolRow, UsherError, Verdict, check_rows, render_rows, resolve_switch,
 };
 
 use crate::tools::{ToolsContext, check_tools_args, read_tools_recorded};
@@ -31,7 +33,7 @@ pub struct CheckInputs<'a> {
     /// The value of `USHER_BEHIND_CHECK`, if the variable is set.
     pub switch_env: Option<&'a str>,
     /// The `PATH` the runner looks `brew` up in.
-    pub search_path: Option<&'a std::ffi::OsStr>,
+    pub search_path: Option<&'a OsStr>,
     /// The runner port every installer query goes through.
     pub runner: &'a dyn Runner,
 }
@@ -52,8 +54,41 @@ pub fn run_tools_checked(
         .map(|brew| brew.cache.join("api").join("internal"))
         .unwrap_or_default();
     let brew_api = BrewApi::standard(&BrewCacheDir, &cache_dir);
-    let rows = read_tools_recorded(&context.specs, &context.paths);
+    let mut rows = read_tools_recorded(&context.specs, &context.paths);
+    if let Some(brew) = &context.paths.brew
+        && switch == CheckSwitch::On
+        && another_brew(check.search_path, &brew.prefix)
+    {
+        for (row, recorded) in &mut rows {
+            if recorded.is_some_and(|recorded| recorded.installer == Installer::Brew)
+                && row.state == InstallState::Installed
+                && row.verdict != Verdict::Error
+            {
+                let why = "the brew on PATH is not the one these files belong to".to_string();
+                row.current = Reading::Unknown(why.clone());
+                row.verdict = Verdict::Unknown(why);
+                // Not handed to the check, so brew is not asked about it.
+                *recorded = None;
+            }
+        }
+    }
     Ok(render_rows(&checked(rows, switch, check.runner, &brew_api)))
+}
+
+/// Whether the first `brew` on `search_path` is outside `prefix`. With none found the
+/// query itself reports that brew could not be run.
+fn another_brew(search_path: Option<&OsStr>, prefix: &Path) -> bool {
+    let executable = |dir: &PathBuf| {
+        fs::metadata(dir.join("brew"))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    // A query runs in the root directory, so a relative entry is relative to it.
+    let found = search_path.and_then(|path| {
+        std::env::split_paths(path)
+            .map(|dir| Path::new("/").join(dir))
+            .find(executable)
+    });
+    found.is_some_and(|dir| fs::canonicalize(dir).ok() != fs::canonicalize(prefix.join("bin")).ok())
 }
 
 /// [`check_rows`] over the rows that have an installer, each row kept in its place.

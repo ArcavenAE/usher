@@ -33,6 +33,10 @@ use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, getpgrp},
 };
+use rustix::{
+    io::Errno,
+    process::{WaitId, WaitIdOptions, waitid},
+};
 use serde_json::{Value, json};
 
 use usher_core::{AppServer, RunOutput, Runner, allowed_invocations};
@@ -176,6 +180,8 @@ impl Runner for ProcessRunner {
         command.stdin(Stdio::null());
         command.stderr(Stdio::null());
         command.stdout(Stdio::piped());
+        // One fixed directory, so a project file in the caller's cannot change an answer.
+        command.current_dir("/");
         // A group of its own, led by the child, so a timeout can stop what it started.
         command.process_group(0);
         let mut child = command
@@ -197,11 +203,12 @@ impl Runner for ProcessRunner {
     }
 }
 
-/// Reads the child's standard output to its end and waits for it to exit, both within
-/// `limit`. Otherwise the child's group is stopped and the reason is returned.
+/// Reads the child's standard output to its end, up to [`OUTPUT_LIMIT`], and waits for it
+/// to exit, both within `limit`. Otherwise the child's group is stopped and the reason is
+/// returned.
 ///
-/// The child is reaped only by the `try_wait` that finds it exited, so whenever
-/// [`stop`] is called here the child is not yet reaped and its group id is still its own.
+/// The exit is seen without reaping, so every signal to the group is sent while the group
+/// id is still the child's own. Once it has exited, what it left in its group is killed.
 fn finish(
     child: &mut Child,
     mut pipe: ChildStdout,
@@ -212,12 +219,19 @@ fn finish(
     // Not joined: a descendant that left the group could hold the pipe open for good.
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        let read = pipe.read_to_end(&mut bytes).map(|_| bytes);
+        let read = (&mut pipe)
+            .take(OUTPUT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
         // The receiver is gone when the query has already timed out.
         let _ = sender.send(read);
     });
     let timed_out = || format!("timed out after {limit:?}");
     let stdout = match receiver.recv_timeout(limit) {
+        Ok(Ok(bytes)) if bytes.len() as u64 > OUTPUT_LIMIT => {
+            stop(child);
+            return Err(format!("printed more than {OUTPUT_LIMIT} bytes"));
+        }
         Ok(Ok(bytes)) => bytes,
         Ok(Err(err)) => {
             stop(child);
@@ -228,22 +242,35 @@ fn finish(
             return Err(timed_out());
         }
     };
+    let id = WaitId::Pid(rustix::process::Pid::from_child(child));
+    let peek = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok((status, stdout)),
+        match waitid(id.clone(), peek) {
+            Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
                 stop(child);
                 return Err(timed_out());
             }
-            Err(err) => return Err(format!("could not be waited for: {err}")),
+            Err(Errno::INTR) => {}
+            Err(err) => {
+                // With no such child there is nothing that may be signalled.
+                if err != Errno::CHILD {
+                    stop(child);
+                }
+                return Err(format!("could not be waited for: {err}"));
+            }
         }
+    }
+    kill_group(child);
+    match child.wait() {
+        Ok(status) => Ok((status, stdout)),
+        Err(err) => Err(format!("could not be waited for: {err}")),
     }
 }
 
-/// Kills the child's process group and then reaps the child. It must be called only on a
-/// child not yet reaped.
-fn stop(child: &mut Child) {
+/// Kills the child's process group. It must be called only on a child not yet reaped.
+fn kill_group(child: &Child) {
     // The group's id is the child's process id. 0 and 1 and usher's own group are never
     // signalled.
     if let Ok(id) = i32::try_from(child.id()) {
@@ -253,6 +280,12 @@ fn stop(child: &mut Child) {
             let _ = killpg(group, Signal::SIGKILL);
         }
     }
+}
+
+/// Kills the child's process group and then reaps the child. It must be called only on a
+/// child not yet reaped.
+fn stop(child: &mut Child) {
+    kill_group(child);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -320,6 +353,8 @@ impl Drop for Group {
 /// bound what a server can make usher hold.
 const LINE_LIMIT: u64 = 16 * 1024 * 1024;
 const QUEUE: usize = 4;
+/// The most a query may print.
+const OUTPUT_LIMIT: u64 = LINE_LIMIT;
 
 /// The server's lines, read on a thread of their own. `None` is a line over the limit.
 fn read_lines(output: impl Read + Send + 'static) -> mpsc::Receiver<Option<String>> {
