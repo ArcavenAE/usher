@@ -41,24 +41,27 @@ fn parse_sig_ign(status: &str) -> io::Result<u64> {
 }
 
 /// For macOS, which drops an ignored signal even while it is blocked: a thread of its own
-/// blocks the signals, raises each at itself and reads what arrives. SIGUSR2 is raised
-/// last as the mark that ends the read. It has a handler first, so it is never ignored.
+/// blocks the signals, raises each at itself and reads what arrives. SIGWINCH is raised
+/// too, as the mark that ends the read. It has a handler first, so it is never ignored,
+/// and its default is to do nothing, so the handler takes nothing away. On a Linux with no
+/// `/proc` an ignored signal stays pending, so this reads it as not ignored and it is
+/// caught.
 fn probe() -> io::Result<u64> {
-    signal_hook::flag::register(Signal::SIGUSR2 as i32, Arc::new(AtomicBool::new(false)))?;
+    signal_hook::flag::register(Signal::SIGWINCH as i32, Arc::new(AtomicBool::new(false)))?;
     let read = thread::Builder::new().spawn(|| -> nix::Result<u64> {
         let mut set = SigSet::empty();
-        for signal in CAUGHT.into_iter().chain([Signal::SIGUSR2]) {
+        for signal in CAUGHT.into_iter().chain([Signal::SIGWINCH]) {
             set.add(signal);
         }
         set.thread_block()?;
-        for signal in CAUGHT.into_iter().chain([Signal::SIGUSR2]) {
+        for signal in CAUGHT.into_iter().chain([Signal::SIGWINCH]) {
             raise(signal)?;
         }
         let mut ignored = CAUGHT.iter().fold(0, |all, &s| all | bit(s as i32));
         loop {
-            // The lowest number is read first, and SIGUSR2's is the highest of these.
+            // The lowest number is read first, and SIGWINCH's is the highest of these.
             let arrived = set.wait()?;
-            if arrived == Signal::SIGUSR2 {
+            if arrived == Signal::SIGWINCH {
                 return Ok(ignored);
             }
             ignored &= !bit(arrived as i32);

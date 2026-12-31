@@ -166,6 +166,11 @@ fn a_hangup_ignored_at_start_stays_ignored() {
 }
 
 #[test]
+fn a_termination_ignored_at_start_stays_ignored() {
+    stays_ignored("TERM", Signal::SIGTERM);
+}
+
+#[test]
 fn an_interrupt_ignored_at_start_stays_ignored() {
     stays_ignored("INT", Signal::SIGINT);
 }
