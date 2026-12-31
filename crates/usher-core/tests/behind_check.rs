@@ -33,6 +33,11 @@ const KOS: Recorded = Recorded {
     installer: Installer::Brew,
     package: "arcavenae/tap/kos",
 };
+/// A formula of brew's own core tap, which the API cache covers.
+const CORE: Recorded = Recorded {
+    installer: Installer::Brew,
+    package: "block-goose-cli",
+};
 const CODEX: Recorded = Recorded {
     installer: Installer::Mise,
     package: "codex",
@@ -350,10 +355,10 @@ fn the_brew_cache_is_read_once_at_the_path_the_check_was_given() {
         "brew is asked once, not once per row"
     );
     assert_eq!(rows[0].verdict, Verdict::Behind);
-    assert_eq!(
-        rows[1].verdict,
-        Verdict::Current,
-        "kos is not in a fresh brew list"
+    assert!(
+        matches!(rows[1].verdict, Verdict::Unknown(_)),
+        "a tap formula brew does not list proves nothing: {:?}",
+        rows[1].verdict
     );
 }
 
@@ -363,15 +368,16 @@ fn a_tap_formula_is_matched_by_its_full_name_as_brew_prints_it() {
     let runner = FakeRunner::brew_printing(BREW_SIDESHOW_OUTDATED);
     let row = brew_row(&runner, &FakeCache::fresh());
     assert_eq!(row.verdict, Verdict::Behind);
-    // The same short name under another tap is another formula.
+    // The same short name under another tap is another formula, and an unlisted tap
+    // formula reads unknown: brew's API cache does not cover taps.
     let runner = FakeRunner::brew_printing(BREW_OTHER_TAP_OUTDATED);
     let row = brew_row(&runner, &FakeCache::fresh());
-    assert_eq!(
-        row.verdict,
-        Verdict::Current,
-        "a formula of another tap does not make this one behind"
+    assert!(
+        matches!(row.verdict, Verdict::Unknown(_)),
+        "{:?}",
+        row.verdict
     );
-    assert_eq!(row.current, Reading::Known("1.2.0".to_string()));
+    assert!(matches!(row.current, Reading::Unknown(_)));
 }
 
 #[test]

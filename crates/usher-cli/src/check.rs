@@ -30,6 +30,8 @@ pub struct CheckInputs<'a> {
     pub state_dir: &'a Path,
     /// The value of `USHER_BEHIND_CHECK`, if the variable is set.
     pub switch_env: Option<&'a str>,
+    /// The `PATH` the runner looks `brew` up in.
+    pub search_path: Option<&'a std::ffi::OsStr>,
     /// The runner port every installer query goes through.
     pub runner: &'a dyn Runner,
 }

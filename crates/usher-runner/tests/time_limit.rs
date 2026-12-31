@@ -143,3 +143,37 @@ fn a_child_that_holds_the_output_open_after_the_query_ends_is_timed_out_and_stop
     );
     assert!(is_gone(rig.pid("child.pid")), "its child is still running");
 }
+
+#[test]
+fn a_query_runs_in_the_root_directory_whatever_the_callers_is() {
+    let _guard = spawn_lock();
+    let rig = Rig::new("pwd");
+    let out = rig.runner().run(&BREW, &[]).expect("an answer");
+    assert_eq!(out.stdout, "/\n");
+}
+
+#[test]
+fn a_child_left_behind_by_a_query_that_ended_well_is_stopped() {
+    let _guard = spawn_lock();
+    let rig = Rig::new("");
+    let child = rig.file("child.pid");
+    let body = format!(
+        "#!/bin/sh\n/bin/sleep 8 >/dev/null 2>&1 &\necho $! > '{}'\necho 1.0.0\n",
+        child.display()
+    );
+    fs::write(rig.file("bin/brew"), body).expect("a stub script");
+    let out = rig.runner().run(&BREW, &[]).expect("an answer");
+    assert_eq!((out.status, out.stdout.as_str()), (0, "1.0.0\n"));
+    assert!(is_gone(rig.pid("child.pid")), "its child is still running");
+}
+
+#[test]
+fn output_over_the_bound_is_an_error() {
+    let _guard = spawn_lock();
+    let rig = Rig::new("/usr/bin/head -c 17000000 /dev/zero");
+    let answer = rig.runner().run(&BREW, &[]);
+    let err = answer
+        .map(|out| out.stdout.len())
+        .expect_err("output over the bound is not an answer");
+    assert!(err.contains("printed more than"), "{err}");
+}

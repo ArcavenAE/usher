@@ -220,6 +220,7 @@ fn tools_with_check(args: &[String], env: &InventoryEnv) -> Result<String, Usher
     let runner = usher_runner::ProcessRunner::with_parent_environment(parent);
     let switch_env = std::env::var_os(usher_core::BEHIND_CHECK_ENV)
         .map(|value| value.to_string_lossy().into_owned());
+    let search_path = std::env::var_os("PATH");
     run_tools_checked(
         args,
         &ToolsContext {
@@ -229,6 +230,7 @@ fn tools_with_check(args: &[String], env: &InventoryEnv) -> Result<String, Usher
         &CheckInputs {
             state_dir: &env.state_dir,
             switch_env: switch_env.as_deref(),
+            search_path: search_path.as_deref(),
             runner: &runner,
         },
     )

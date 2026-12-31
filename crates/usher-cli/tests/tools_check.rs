@@ -89,6 +89,7 @@ fn specs() -> Vec<ToolSpec> {
 struct Rig {
     scratch: ScratchHome,
     context: ToolsContext,
+    search_path: Option<std::ffi::OsString>,
 }
 
 impl Rig {
@@ -137,7 +138,11 @@ impl Rig {
                 mise_state: root.join("mise/state"),
             },
         };
-        Self { scratch, context }
+        Self {
+            scratch,
+            context,
+            search_path: None,
+        }
     }
 
     fn cache_file(&self, name: &str, age: Duration) {
@@ -172,6 +177,7 @@ impl Rig {
             &CheckInputs {
                 state_dir: &state_dir,
                 switch_env,
+                search_path: self.search_path.as_deref(),
                 runner,
             },
         )
@@ -437,4 +443,33 @@ fn an_extra_argument_is_refused_before_anything_runs() {
         .expect_err("an argument must be refused");
     assert!(err.to_string().contains("extra"), "{err}");
     assert!(runner.commands().is_empty(), "{:?}", runner.commands());
+}
+
+/// A directory holding an executable `brew`, as a `PATH` entry.
+fn bin_with_brew(dir: PathBuf) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(&dir).expect("bin");
+    let brew = dir.join("brew");
+    fs::write(&brew, "#!/bin/sh\n").expect("brew");
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).expect("executable");
+    dir.into_os_string()
+}
+
+#[test]
+fn a_brew_on_path_outside_the_read_prefix_reads_unknown_for_brew_and_is_not_asked() {
+    let mut rig = Rig::new();
+    rig.search_path = Some(bin_with_brew(rig.scratch.root().join("other/bin")));
+    let runner = FakeRunner::new(GOOSE_OUTDATED, "0.160.0");
+    let out = rig.run(None, &runner);
+    assert!(line(&out, "goose").contains("unknown ("), "{out}");
+    assert!(line(&out, "codex").ends_with("current"), "{out}");
+    assert_eq!(runner.commands(), vec!["mise latest codex".to_string()]);
+}
+
+#[test]
+fn the_brew_under_the_read_prefix_is_asked() {
+    let mut rig = Rig::new();
+    rig.search_path = Some(bin_with_brew(rig.scratch.root().join("brew/bin")));
+    let out = rig.run(None, &FakeRunner::new(GOOSE_OUTDATED, "0.160.0"));
+    assert!(line(&out, "goose").ends_with("behind"), "{out}");
 }
