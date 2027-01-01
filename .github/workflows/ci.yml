@@ -359,21 +359,23 @@ jobs:
           APPLE_NOTARIZATION_TEAM_ID: ${{ secrets.APPLE_NOTARIZATION_TEAM_ID }}
         run: |
           ditto -c -k --keepParent usher-darwin-arm64 usher-darwin-arm64.zip
-          # The answer is read, not inferred from the exit code: only a zero exit
-          # with status "Accepted" passes. An empty or unreadable answer fails.
+          # Only a zero exit and an answer that is one JSON object with status
+          # exactly "Accepted" passes. Nothing from a refused answer is printed,
+          # and notarytool's diagnostics are dropped.
           rc=0
           result="$(xcrun notarytool submit usher-darwin-arm64.zip \
             --apple-id "$APPLE_NOTARIZATION_APPLE_ID" \
             --password "$APPLE_NOTARIZATION_PASSWORD" \
             --team-id "$APPLE_NOTARIZATION_TEAM_ID" \
-            --wait --timeout 3000 --output-format json)" || rc=$?
-          status="$(jq -r '.status // empty' <<<"$result" 2>/dev/null || true)"
-          id="$(jq -r '.id // empty' <<<"$result" 2>/dev/null || true)"
-          echo "notarytool status: ${status:-none}; submission id: ${id:-none}; exit: $rc"
-          if [[ "$rc" -ne 0 || "$status" != Accepted ]]; then
-            echo "::error title=Notarization not accepted::No release is created from this binary."
+            --wait --timeout 3000 --output-format json 2>/dev/null)" || rc=$?
+          if [[ "$rc" -ne 0 ]] || ! jq -es 'length == 1 and (.[0] | type == "object" and .status == "Accepted")' \
+            <<<"$result" >/dev/null 2>&1; then
+            echo "::error title=Notarization not accepted::notarytool did not return a single Accepted answer. No release is created from this binary."
             exit 1
           fi
+          id="$(jq -r '.id | select(type == "string")' <<<"$result")"
+          [[ "$id" =~ ^[A-Za-z0-9-]{1,64}$ ]] || id=unreadable
+          echo "notarytool status: Accepted; submission id: $id"
       - name: Upload signed artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -398,6 +400,17 @@ jobs:
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
+      # Read again when this job runs, so a job run later does not act on a key
+      # list that has since been cleared. Clearing it does not stop a call that
+      # is already in flight.
+      - name: Require the trusted key list
+        env:
+          USHER_TRUSTED_KEYS: ${{ vars.USHER_TRUSTED_KEYS }}
+        run: |
+          if [[ -z "${USHER_TRUSTED_KEYS:-}" ]]; then
+            echo "::error title=Release refused::USHER_TRUSTED_KEYS is empty, so this job changes no release."
+            exit 1
+          fi
       - name: Download macOS arm64
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -465,6 +478,17 @@ jobs:
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
+      # Read again when this job runs, so a job run later does not act on a key
+      # list that has since been cleared. Clearing it does not stop a call that
+      # is already in flight.
+      - name: Require the trusted key list
+        env:
+          USHER_TRUSTED_KEYS: ${{ vars.USHER_TRUSTED_KEYS }}
+        run: |
+          if [[ -z "${USHER_TRUSTED_KEYS:-}" ]]; then
+            echo "::error title=Release refused::USHER_TRUSTED_KEYS is empty, so this job changes no release."
+            exit 1
+          fi
       # The draft release cannot be read back by tag, so the bytes are attested
       # from the workflow artifacts that create-release uploaded to the draft.
       - name: Download macOS arm64
@@ -519,6 +543,17 @@ jobs:
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
+      # Read again when this job runs, so a job run later does not act on a key
+      # list that has since been cleared. Clearing it does not stop a call that
+      # is already in flight.
+      - name: Require the trusted key list
+        env:
+          USHER_TRUSTED_KEYS: ${{ vars.USHER_TRUSTED_KEYS }}
+        run: |
+          if [[ -z "${USHER_TRUSTED_KEYS:-}" ]]; then
+            echo "::error title=Release refused::USHER_TRUSTED_KEYS is empty, so this job changes no release."
+            exit 1
+          fi
       - name: Clean old releases (keep 30 published prereleases, never the one being published)
         env:
           GH_TOKEN: ${{ github.token }}
