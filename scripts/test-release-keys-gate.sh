@@ -160,11 +160,11 @@ notarize="$(yq -r '.jobs."sign-and-notarize".steps[] | select(.name == "Notarize
 stubs="$(mktemp -d)"
 trap 'rm -rf "$stubs"' EXIT
 printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/ditto"
-printf '#!/usr/bin/env bash\n[[ " $* " == *" --output-format json "* ]] || exit 64\nprintf %%s "$STUB_OUT"\nexit "$STUB_RC"\n' > "$stubs/xcrun"
+printf '#!/usr/bin/env bash\n[[ " $* " == *" --output-format json "* ]] || exit 64\nprintf %%s "$STUB_OUT"\nprintf %%s "${STUB_ERR:-}" >&2\nexit "$STUB_RC"\n' > "$stubs/xcrun"
 chmod +x "$stubs/ditto" "$stubs/xcrun"
 notarize_run() { # notarize_run <xcrun stdout> <xcrun rc>: prints "<rc> <output>"
   local out rc=0
-  out="$(cd "$stubs" && env -i PATH="$stubs:$PATH" STUB_OUT="$1" STUB_RC="$2" \
+  out="$(cd "$stubs" && env -i PATH="$stubs:$PATH" STUB_OUT="$1" STUB_RC="$2" STUB_ERR=stderr-marker \
     APPLE_NOTARIZATION_APPLE_ID=cred-apple-id APPLE_NOTARIZATION_PASSWORD=cred-password \
     APPLE_NOTARIZATION_TEAM_ID=cred-team bash --noprofile --norc -eo pipefail -c "$notarize" 2>&1)" || rc=$?
   printf '%s %s' "$rc" "$out"
@@ -200,6 +200,40 @@ check "sign-and-notarize uploads $signed" \
 for j in create-release attest-release; do
   check "$j downloads $signed as its macOS binary" \
     "$(yq -r ".jobs.\"$j\".steps[] | select(.name == \"Download macOS arm64\") | .with.name" "$ci")" "$signed"
+done
+
+# One JSON object whose status string is exactly Accepted, and nothing else.
+ok_answer="$(answer Accepted)"
+refuses "a second document after Accepted" "$ok_answer {}" 0
+refuses "garbage after Accepted" "$ok_answer garbage" 0
+refuses "an unfinished document after Accepted" "$ok_answer {\"status\":" 0
+refuses "a status with a trailing newline" '{"id":"sub-123","status":"Accepted\n"}' 0
+refuses "a nested status only" '{"id":"sub-123","x":{"status":"Accepted"}}' 0
+refuses "an array" "[$ok_answer]" 0
+refuses "a bare string" '"Accepted"' 0
+refuses "a non-string status" '{"id":"sub-123","status":["Accepted"]}' 0
+for bad in "$(answer Invalid)" '{"id":"marker-id","status":"marker-status"}'; do
+  got="$(notarize_run "$bad" 0)"
+  check "notarize: a failure prints fixed text only" \
+    "$([[ "$got" == *marker* || "$got" == *sub-123* || "$got" == *Invalid* ]] && echo 1 || echo 0)" 0
+done
+got="$(notarize_run '{"id":"bad id\nmarker","status":"Accepted"}' 0)"
+check "notarize: an unexpected id is not printed" "$([[ "${got%% *}" == 0 && "$got" != *marker* ]] && echo 1 || echo 0)" 1
+got="$(notarize_run "$ok_answer" 0)"
+check "notarize: tool diagnostics are not printed" "$([[ "$got" == *stderr-marker* ]] && echo 1 || echo 0)" 0
+
+# Every job that changes a release checks the key list again before it acts.
+step='Require the trusted key list'
+for j in create-release attest-release publish-release; do
+  at="$(yq -r ".jobs.\"$j\".steps | to_entries | .[] | select(.value.name == \"$step\") | .key" "$ci")"
+  check "$j checks the key list before its other steps" "${at:-none}" 1
+  check "$j reads the key list from the variable" \
+    "$(yq -r ".jobs.\"$j\".steps[] | select(.name == \"$step\") | .env.USHER_TRUSTED_KEYS" "$ci")" '${{ vars.USHER_TRUSTED_KEYS }}'
+  body="$(yq -r ".jobs.\"$j\".steps[] | select(.name == \"$step\") | .run" "$ci")"
+  rc=0; out="$(env -i PATH="$PATH" USHER_TRUSTED_KEYS= bash --noprofile --norc -eo pipefail -c "$body" 2>&1)" || rc=$?
+  check "$j refuses an empty key list" "$([[ "$rc" != 0 && "$out" == *"::error"* ]] && echo 1 || echo 0)" 1
+  rc=0; env -i PATH="$PATH" USHER_TRUSTED_KEYS=x bash --noprofile --norc -eo pipefail -c "${body:-false}" >/dev/null 2>&1 || rc=$?
+  check "$j goes on with a key list" "$rc" 0
 done
 
 [[ "$fails" -eq 0 ]] || { echo "$fails check(s) failed" >&2; exit 1; }
