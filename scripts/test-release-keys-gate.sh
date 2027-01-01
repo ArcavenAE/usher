@@ -153,5 +153,38 @@ for n in "${signing_names[@]}" SIGNING_ENABLED; do
   done
 done
 
+# The Notarize step passes only on a zero exit and a status of exactly
+# "Accepted". It is run with stand-ins for ditto and xcrun.
+notarize="$(yq -r '.jobs."sign-and-notarize".steps[] | select(.name == "Notarize") | .run' "$ci")"
+[[ -n "$notarize" ]] || { echo "no Notarize step" >&2; exit 2; }
+stubs="$(mktemp -d)"
+trap 'rm -rf "$stubs"' EXIT
+printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/ditto"
+printf '#!/usr/bin/env bash\n[[ " $* " == *" --output-format json "* ]] || exit 64\nprintf %%s "$STUB_OUT"\nexit "$STUB_RC"\n' > "$stubs/xcrun"
+chmod +x "$stubs/ditto" "$stubs/xcrun"
+notarize_run() { # notarize_run <xcrun stdout> <xcrun rc>: prints "<rc> <output>"
+  local out rc=0
+  out="$(cd "$stubs" && env -i PATH="$stubs:$PATH" STUB_OUT="$1" STUB_RC="$2" \
+    APPLE_NOTARIZATION_APPLE_ID=cred-apple-id APPLE_NOTARIZATION_PASSWORD=cred-password \
+    APPLE_NOTARIZATION_TEAM_ID=cred-team bash --noprofile --norc -eo pipefail -c "$notarize" 2>&1)" || rc=$?
+  printf '%s %s' "$rc" "$out"
+}
+answer() { printf '{"id":"sub-123","status":"%s"}' "$1"; }
+got="$(notarize_run "$(answer Accepted)" 0)"
+check "notarize: Accepted passes" "${got%% *}" 0
+check "notarize: prints the status and submission id" "$([[ "$got" == *Accepted* && "$got" == *sub-123* ]] && echo 1 || echo 0)" 1
+check "notarize: prints no credential" "$([[ "$got" == *cred-* ]] && echo 1 || echo 0)" 0
+refuses() { # refuses <label> <stdout> <rc>
+  local got; got="$(notarize_run "$2" "$3")"
+  check "notarize: $1 fails with an error" "$([[ "${got%% *}" != 0 && "$got" == *"::error"* && "$got" != *cred-* ]] && echo 1 || echo 0)" 1
+}
+refuses "Invalid" "$(answer Invalid)" 0
+refuses "Rejected" "$(answer Rejected)" 0
+refuses "In Progress" "$(answer 'In Progress')" 0
+refuses "empty output" "" 0
+refuses "broken output" '{"id":"sub-123","status":"Accep' 0
+refuses "a nonzero exit with Accepted" "$(answer Accepted)" 1
+refuses "a nonzero exit with no output" "" 69
+
 [[ "$fails" -eq 0 ]] || { echo "$fails check(s) failed" >&2; exit 1; }
 echo "all release-keys gate checks passed"
