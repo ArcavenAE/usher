@@ -9,7 +9,7 @@
 # only when its own `if` holds (always(), failure(), !cancelled() and needs
 # results are read; vars and github values are empty or "x"), so a cleanup job
 # runs after a failure; a step runs after an earlier step failed only when its
-# `if` says so. build-release succeeded and sign-and-notarize was skipped.
+# `if` says so. build-release and sign-and-notarize succeeded.
 # Only the jobs named in release_jobs are run. Any other job that needs
 # build-release and would run a step is a failure, not run.
 # Cases: all steps pass (the release ends published), the attestation fails,
@@ -181,8 +181,9 @@ print(1 if eval(e, {"__builtins__": {}}, {}) else 0)
 run_chain() { # run_chain <FAIL_AT> [scenario]; sets final (the release state), ran, unlisted
   local fail_at="$1" scenario="${2:-none}" fail_delete="" job needs ready n i step cond jobfail ok progress=1 rounds=0 f res key
   ran=""; unlisted=""
-  local tried=" "
-  local results='{"build-release":"success","sign-and-notarize":"skipped"}'
+  # sign-and-notarize is given as a result below, so it is not run again.
+  local tried=" sign-and-notarize "
+  local results='{"build-release":"success","sign-and-notarize":"success"}'
   local work="$scratch/work.$fail_at"
   mkdir -p "$work"
   printf 'absent\n' > "$scratch/state"
@@ -245,7 +246,8 @@ run_chain() { # run_chain <FAIL_AT> [scenario]; sets final (the release state), 
           for f in usher-darwin-arm64 usher-linux-amd64 usher-linux-arm64; do : > "$work/dist/$f"; done
         elif [[ -z "$step" ]]; then
           yq -r ".jobs.\"$job\".steps[$i].run // \"\"" "$ci" | sed -e 's/\${{[^}]*outputs\.tag *}}/alpha-test-tag/g' -e 's/\${{[^}]*}}/x/g' > "$work/step.sh"
-          if ! (cd "$work" && PATH="$scratch/bin:$PATH" GH_TOKEN=stub GH_LOG="$scratch/gh.log" \
+          keys=x; [[ "${EMPTY_FOR:-}" != "$job" ]] || keys=""
+          if ! (cd "$work" && USHER_TRUSTED_KEYS="$keys" PATH="$scratch/bin:$PATH" GH_TOKEN=stub GH_LOG="$scratch/gh.log" \
                   RELEASE_STATE="$scratch/state" FAIL_AT="$fail_at" \
                   RELEASE_LIST="$scratch/list.json" FAIL_DELETE="$fail_delete" \
                   bash --noprofile --norc -eo pipefail step.sh >/dev/null 2>&1); then
@@ -381,6 +383,23 @@ else
   echo "FAIL - the prune goes on to the next old release after a failed delete (alpha-old-2 deleted $(deleted alpha-old-2) time(s))"
   failures=$((failures + 1))
 fi
+
+# The key list emptied after the earlier jobs succeeded: the job that finds it
+# empty changes nothing.
+for job in create-release attest-release publish-release; do
+  EMPTY_FOR="$job" run_chain none
+  case "$job" in
+    create-release) banned='^release ' ;;
+    attest-release) banned='^(ATTEST|release upload|release edit|release delete)' ;;
+    publish-release) banned='^(release edit|release delete)' ;;
+  esac
+  if [[ "$final" != published ]] && ! grep -qE "$banned" "$scratch/gh.log"; then
+    echo "ok   - with the key list empty at $job, it changes nothing"
+  else
+    echo "FAIL - with the key list empty at $job, it changes nothing (release ended $final)"
+    failures=$((failures + 1))
+  fi
+done
 
 run_chain none
 if [[ -z "$unlisted" ]]; then
