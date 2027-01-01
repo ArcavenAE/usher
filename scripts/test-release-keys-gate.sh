@@ -57,5 +57,101 @@ check "key set, push to a branch: release-keys-notice is skipped" "$(runs releas
 notice="$(yq -r '.jobs."release-keys-notice".steps[].run // ""' "$ci")"
 if [[ "$notice" == *"::notice"* ]]; then echo "ok: the notice step prints ::notice"; else echo "FAIL: the notice step does not print ::notice"; fails=$((fails + 1)); fi
 
+# reached <keys> <signing> <results>: the jobs after a push to main that run,
+# following `needs`. A job without always() or !cancelled() needs every needed
+# job to have succeeded. <results> is "name=result" words for jobs that ran and
+# did not succeed.
+reached() {
+  yq -o=json '.jobs' "$ci" | python3 -I -c '
+import json, re, sys
+jobs = json.load(sys.stdin)
+keys, signing, forced = sys.argv[1], sys.argv[2], dict(w.split("=") for w in sys.argv[3].split())
+res = {}
+while len(res) < len(jobs):
+    for name, job in jobs.items():
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        if name in res or any(n not in res for n in needs):
+            continue
+        e = " ".join(str(job.get("if", "True")).split())
+        status = "always()" in e or "!cancelled()" in e
+        e = e.replace("always()", "True").replace("!cancelled()", "True")
+        e = re.sub(r"needs\.([\w-]+)\.result", lambda m: repr(res[m.group(1)]), e)
+        e = e.replace("vars.USHER_TRUSTED_KEYS", repr(keys)).replace("vars.SIGNING_ENABLED", repr(signing))
+        e = e.replace("github.event_name", repr("push")).replace("github.ref", repr("refs/heads/main"))
+        e = e.replace("&&", " and ").replace("||", " or ")
+        if not re.fullmatch(r"(\s|True|False|and|or|\(|\)|==|!=|\x27[\w/.-]*\x27)*", e):
+            sys.exit("refused expression in %s: %s" % (name, e))
+        ok = (status or all(res[n] == "success" for n in needs)) and eval(e, {"__builtins__": {}}, {})
+        res[name] = forced.get(name, "success") if ok else "skipped"
+print(" ".join(n for n in jobs if res[n] != "skipped"))
+' "$1" "$2" "${3:-}"
+}
+has() { [[ " $1 " == *" $2 "* ]] && echo 1 || echo 0; }
+publishing=(build-release sign-and-notarize create-release attest-release publish-release)
+
+# Nothing publishes, and the tap is not touched, while the key list is unset,
+# even with signing switched on.
+unset_run="$(reached "" true)"
+for j in "${publishing[@]}"; do
+  check "key unset, signing on: $j does not run" "$(has "$unset_run" "$j")" 0
+done
+for j in $unset_run; do
+  body="$(yq -o=json ".jobs.\"$j\"" "$ci")"
+  check "key unset: $j has no write permission, gh release or tap" \
+    "$(grep -cE '"write"|gh release|homebrew-tap|HOMEBREW_TAP' <<<"$body" || true)" 0
+done
+check "the tap is not named anywhere in the workflow" "$(grep -cE 'homebrew-tap\.git|HOMEBREW_TAP_TOKEN' "$ci" || true)" 0
+
+# With the key list set, the release needs signing to be complete.
+signing_names=(APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+  APPLE_NOTARIZATION_APPLE_ID APPLE_NOTARIZATION_PASSWORD APPLE_NOTARIZATION_TEAM_ID)
+gate=release-signing-gate
+check "key unset: the signing gate does not run" "$(has "$unset_run" "$gate")" 0
+full_run="$(reached x true)"
+for j in "$gate" "${publishing[@]}"; do
+  check "key set, signing on: $j runs" "$(has "$full_run" "$j")" 1
+done
+for case_ in "x '' $gate=failure" "x true $gate=failure"; do
+  eval "set -- $case_"
+  stopped="$(reached "$1" "$2" "$3")"
+  for j in "${publishing[@]}"; do
+    check "signing gate failed (SIGNING_ENABLED='$2'): $j does not run" "$(has "$stopped" "$j")" 0
+  done
+done
+for bad in failure skipped; do
+  if [[ "$bad" == failure ]]; then stopped="$(reached x true sign-and-notarize=failure)"
+  else stopped="$(reached x false)"; fi
+  for j in create-release attest-release publish-release; do
+    check "signing $bad: $j does not run" "$(has "$stopped" "$j")" 0
+  done
+done
+
+# The gate's own step: it fails, naming what is missing, before anything is built.
+script="$(yq -r ".jobs.\"$gate\".steps[] | select(has(\"run\")) | .run" "$ci" 2>/dev/null || true)"
+check "the gate uses the release environment" "$(yq -r ".jobs.\"$gate\".environment // \"\"" "$ci")" release
+for n in SIGNING_ENABLED "${signing_names[@]}"; do
+  src=secrets; [[ "$n" == SIGNING_ENABLED ]] && src=vars
+  check "the gate reads $n from $src" \
+    "$(yq -r ".jobs.\"$gate\".steps[].env.$n // \"\"" "$ci" | grep . || true)" "\${{ $src.$n }}"
+done
+gate_run() { # gate_run <name to spoil> <value>: prints "<rc> <output>"
+  local args=(SIGNING_ENABLED=true) n out rc=0
+  for n in "${signing_names[@]}"; do args+=("$n=set"); done
+  [[ -z "$1" ]] || args+=("$1=$2")
+  out="$(env -i PATH="$PATH" "${args[@]}" bash --noprofile --norc -eo pipefail -c "$script" 2>&1)" || rc=$?
+  printf '%s %s' "$rc" "$out"
+}
+full="$(gate_run "" "")"
+check "the gate passes with everything set" "$([[ -n "$script" && "${full%% *}" == 0 ]] && echo 1 || echo 0)" 1
+for n in "${signing_names[@]}" SIGNING_ENABLED; do
+  values=(""); [[ "$n" == SIGNING_ENABLED ]] && values=("" false TRUE)
+  for v in "${values[@]}"; do
+    got="$(gate_run "$n" "$v")"
+    check "the gate refuses $n='$v' and names it" \
+      "$([[ "${got%% *}" != 0 && "$got" == *"::error"*"$n"* ]] && echo 1 || echo 0)" 1
+  done
+done
+
 [[ "$fails" -eq 0 ]] || { echo "$fails check(s) failed" >&2; exit 1; }
 echo "all release-keys gate checks passed"
