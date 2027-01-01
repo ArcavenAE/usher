@@ -101,7 +101,7 @@ for j in $unset_run; do
   check "key unset: $j has no write permission, gh release or tap" \
     "$(grep -cE '"write"|gh release|homebrew-tap|HOMEBREW_TAP' <<<"$body" || true)" 0
 done
-check "the tap is not named anywhere in the workflow" "$(grep -cE 'homebrew-tap\.git|HOMEBREW_TAP_TOKEN' "$ci" || true)" 0
+check "the tap is not named anywhere in the workflow" "$(grep -ciE 'homebrew-tap|HOMEBREW_TAP' "$ci" || true)" 0
 
 # With the key list set, the release needs signing to be complete.
 signing_names=(APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
@@ -185,6 +185,22 @@ refuses "empty output" "" 0
 refuses "broken output" '{"id":"sub-123","status":"Accep' 0
 refuses "a nonzero exit with Accepted" "$(answer Accepted)" 1
 refuses "a nonzero exit with no output" "" 69
+
+# The signing gate's own event and branch condition.
+check "gate: push to main with the key runs" "$(runs release-signing-gate x)" 1
+check "gate: dispatch on main with the key runs" "$(runs release-signing-gate x workflow_dispatch)" 1
+check "gate: pull_request is skipped" "$(runs release-signing-gate x pull_request refs/pull/1/merge)" 0
+check "gate: push to a branch is skipped" "$(runs release-signing-gate x push refs/heads/topic)" 0
+check "gate: dispatch on a branch is skipped" "$(runs release-signing-gate x workflow_dispatch refs/heads/topic)" 0
+
+# Both jobs that take the macOS binary take the signed artifact.
+signed=signed-binaries-darwin-arm64
+check "sign-and-notarize uploads $signed" \
+  "$(yq -r '.jobs."sign-and-notarize".steps[] | select(.uses == "actions/upload-artifact@*") | .with.name' "$ci")" "$signed"
+for j in create-release attest-release; do
+  check "$j downloads $signed as its macOS binary" \
+    "$(yq -r ".jobs.\"$j\".steps[] | select(.name == \"Download macOS arm64\") | .with.name" "$ci")" "$signed"
+done
 
 [[ "$fails" -eq 0 ]] || { echo "$fails check(s) failed" >&2; exit 1; }
 echo "all release-keys gate checks passed"
