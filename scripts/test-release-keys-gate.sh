@@ -212,11 +212,13 @@ refuses "a nested status only" '{"id":"sub-123","x":{"status":"Accepted"}}' 0
 refuses "an array" "[$ok_answer]" 0
 refuses "a bare string" '"Accepted"' 0
 refuses "a non-string status" '{"id":"sub-123","status":["Accepted"]}' 0
-for bad in "$(answer Invalid)" '{"id":"marker-id","status":"marker-status"}'; do
+for bad in "$(answer Invalid)" '{"id":"bad id marker","status":"marker-status"}'; do
   got="$(notarize_run "$bad" 0)"
   check "notarize: a failure prints fixed text only" \
-    "$([[ "$got" == *marker* || "$got" == *sub-123* || "$got" == *Invalid* ]] && echo 1 || echo 0)" 0
+    "$([[ "$got" == *marker* || "$got" == *Invalid* ]] && echo 1 || echo 0)" 0
 done
+got="$(notarize_run "$(answer Invalid)" 0)"
+check "notarize: a refusal prints a well formed submission id" "$([[ "$got" == *sub-123* ]] && echo 1 || echo 0)" 1
 got="$(notarize_run '{"id":"bad id\nmarker","status":"Accepted"}' 0)"
 check "notarize: an unexpected id is not printed" "$([[ "${got%% *}" == 0 && "$got" != *marker* ]] && echo 1 || echo 0)" 1
 got="$(notarize_run "$ok_answer" 0)"

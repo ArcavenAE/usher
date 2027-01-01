@@ -360,7 +360,8 @@ jobs:
         run: |
           ditto -c -k --keepParent usher-darwin-arm64 usher-darwin-arm64.zip
           # Only a zero exit and an answer that is one JSON object with status
-          # exactly "Accepted" passes. Nothing from a refused answer is printed,
+          # exactly "Accepted" passes. A refusal prints the submission id when it has the
+          # expected form and nothing else from the answer,
           # and notarytool's diagnostics are dropped.
           rc=0
           result="$(xcrun notarytool submit usher-darwin-arm64.zip \
@@ -368,13 +369,13 @@ jobs:
             --password "$APPLE_NOTARIZATION_PASSWORD" \
             --team-id "$APPLE_NOTARIZATION_TEAM_ID" \
             --wait --timeout 3000 --output-format json 2>/dev/null)" || rc=$?
+          id="$(jq -rs 'if length == 1 then (.[0] | objects | .id | strings) else empty end' <<<"$result" 2>/dev/null || true)"
+          [[ "$id" =~ ^[A-Za-z0-9-]{1,64}$ ]] || id=unreadable
           if [[ "$rc" -ne 0 ]] || ! jq -es 'length == 1 and (.[0] | type == "object" and .status == "Accepted")' \
             <<<"$result" >/dev/null 2>&1; then
-            echo "::error title=Notarization not accepted::notarytool did not return a single Accepted answer. No release is created from this binary."
+            echo "::error title=Notarization not accepted::notarytool did not return a single Accepted answer. No release is created from this binary; submission id: $id"
             exit 1
           fi
-          id="$(jq -r '.id | select(type == "string")' <<<"$result")"
-          [[ "$id" =~ ^[A-Za-z0-9-]{1,64}$ ]] || id=unreadable
           echo "notarytool status: Accepted; submission id: $id"
       - name: Upload signed artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
