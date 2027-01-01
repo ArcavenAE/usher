@@ -359,11 +359,21 @@ jobs:
           APPLE_NOTARIZATION_TEAM_ID: ${{ secrets.APPLE_NOTARIZATION_TEAM_ID }}
         run: |
           ditto -c -k --keepParent usher-darwin-arm64 usher-darwin-arm64.zip
-          xcrun notarytool submit usher-darwin-arm64.zip \
+          # The answer is read, not inferred from the exit code: only a zero exit
+          # with status "Accepted" passes. An empty or unreadable answer fails.
+          rc=0
+          result="$(xcrun notarytool submit usher-darwin-arm64.zip \
             --apple-id "$APPLE_NOTARIZATION_APPLE_ID" \
             --password "$APPLE_NOTARIZATION_PASSWORD" \
             --team-id "$APPLE_NOTARIZATION_TEAM_ID" \
-            --wait --timeout 3000
+            --wait --timeout 3000 --output-format json)" || rc=$?
+          status="$(jq -r '.status // empty' <<<"$result" 2>/dev/null || true)"
+          id="$(jq -r '.id // empty' <<<"$result" 2>/dev/null || true)"
+          echo "notarytool status: ${status:-none}; submission id: ${id:-none}; exit: $rc"
+          if [[ "$rc" -ne 0 || "$status" != Accepted ]]; then
+            echo "::error title=Notarization not accepted::No release is created from this binary."
+            exit 1
+          fi
       - name: Upload signed artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
