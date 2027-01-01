@@ -210,9 +210,48 @@ jobs:
       - name: Say why no release is built
         run: echo "::notice title=Release skipped::USHER_TRUSTED_KEYS is not set, so no release is built (I-1273)."
 
+  # No unsigned release. With the key list set, a release starts only when
+  # signing is switched on and every signing and notarizing secret is present.
+  # build-release needs this job, so a refusal stops the run before anything is
+  # built or public.
+  release-signing-gate:
+    name: Release signing gate
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS != ''
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - name: Refuse a release that cannot be signed
+        env:
+          SIGNING_ENABLED: ${{ vars.SIGNING_ENABLED }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARIZATION_APPLE_ID: ${{ secrets.APPLE_NOTARIZATION_APPLE_ID }}
+          APPLE_NOTARIZATION_PASSWORD: ${{ secrets.APPLE_NOTARIZATION_PASSWORD }}
+          APPLE_NOTARIZATION_TEAM_ID: ${{ secrets.APPLE_NOTARIZATION_TEAM_ID }}
+        run: |
+          missing=0
+          if [[ "${SIGNING_ENABLED:-}" != true ]]; then
+            echo "::error title=Release refused::SIGNING_ENABLED is not 'true', so no release is built."
+            missing=1
+          fi
+          for name in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_NOTARIZATION_APPLE_ID APPLE_NOTARIZATION_PASSWORD APPLE_NOTARIZATION_TEAM_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error title=Release refused::$name is not set, so no release is built."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   build-release:
     name: Build (${{ matrix.target }})
-    needs: [fmt, clippy, test, deny, mint-version]
+    needs: [fmt, clippy, test, deny, mint-version, release-signing-gate]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.USHER_TRUSTED_KEYS != ''
     strategy:
       matrix:
@@ -265,8 +304,8 @@ jobs:
           name: binaries-${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_name }}
 
-  # Skipped unless the repo variable SIGNING_ENABLED is 'true'. The release then
-  # reads "Signed: No (unsigned)".
+  # release-signing-gate already refused the run if SIGNING_ENABLED is not
+  # 'true'. No release is created unless this job succeeds.
   sign-and-notarize:
     name: Sign and notarize
     needs: build-release
@@ -338,10 +377,7 @@ jobs:
   create-release:
     name: Create release
     needs: [build-release, sign-and-notarize]
-    if: |
-      always() &&
-      needs.build-release.result == 'success' &&
-      (needs.sign-and-notarize.result == 'success' || needs.sign-and-notarize.result == 'skipped')
+    if: needs.build-release.result == 'success' && needs.sign-and-notarize.result == 'success'
     permissions:
       contents: write
     environment: release
@@ -355,7 +391,7 @@ jobs:
       - name: Download macOS arm64
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.sign-and-notarize.result == 'success' && 'signed-binaries-darwin-arm64' || 'binaries-usher-darwin-arm64' }}
+          name: signed-binaries-darwin-arm64
           path: dist/
       - name: Download Linux amd64
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -388,7 +424,7 @@ jobs:
           **Version:** ${{ needs.build-release.outputs.version }}
           **Commit:** ${{ github.sha }}
           **Built with:** Rust (cargo)
-          **Signed:** ${{ needs.sign-and-notarize.result == 'success' && 'Yes (Apple Developer ID)' || 'No (unsigned)' }}
+          **Signed:** Yes (Apple Developer ID, macOS binary)
 
           **Binaries:**
           - \`usher-darwin-arm64\`: macOS Apple Silicon
@@ -401,14 +437,13 @@ jobs:
   attest-release:
     name: Attest release provenance
     needs: [build-release, sign-and-notarize, create-release]
-    # Attest the final bytes of the draft release: the signed macOS binary when
-    # signing ran, plus the Linux binaries. A skipped signing job still gets
-    # provenance.
+    # Attest the final bytes of the draft release: the signed macOS binary plus
+    # the Linux binaries.
     if: |
       !cancelled() &&
       needs.build-release.result == 'success' &&
       needs.create-release.result == 'success' &&
-      (needs.sign-and-notarize.result == 'success' || needs.sign-and-notarize.result == 'skipped')
+      needs.sign-and-notarize.result == 'success'
     permissions:
       contents: write
       id-token: write
@@ -425,7 +460,7 @@ jobs:
       - name: Download macOS arm64
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.sign-and-notarize.result == 'success' && 'signed-binaries-darwin-arm64' || 'binaries-usher-darwin-arm64' }}
+          name: signed-binaries-darwin-arm64
           path: dist/
       - name: Download Linux amd64
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
