@@ -38,6 +38,9 @@ struct Listed<'a> {
 struct Layer<'a> {
     name: &'a str,
     rank: usize,
+    /// The position in the listed order once sorted by rank. Lower wins, also between two
+    /// sources of one rank.
+    place: usize,
     path: &'a Path,
     item_id: &'a str,
     /// How the source takes part: it decides values, it is skipped, or its version is not known.
@@ -122,6 +125,7 @@ pub(crate) fn map_settings(
         layers.push(Layer {
             name: &source.layer,
             rank,
+            place: 0,
             path: &source.path,
             item_id: &source.item_id,
             role,
@@ -130,6 +134,9 @@ pub(crate) fn map_settings(
         });
     }
     layers.sort_by_key(|layer| layer.rank);
+    for (place, layer) in layers.iter_mut().enumerate() {
+        layer.place = place;
+    }
 
     let mut rows: Vec<Row> = Vec::new();
     let mut occurrences: Vec<Vec<Occurrence<'_>>> = listed.iter().map(|_| Vec::new()).collect();
@@ -448,7 +455,7 @@ fn decide(
     }
 
     let mut deciding: Vec<&Occurrence<'_>> = Vec::new();
-    // The highest-ranked row whose value knowledge says its layer does not apply.
+    // The highest row, by place, whose value knowledge says its layer does not apply.
     let mut ignored: Option<(usize, String)> = None;
     for occurrence in found {
         let layer = occurrence.layer;
@@ -472,14 +479,17 @@ fn decide(
                 key.item.id()
             );
             unread(&segments, occurrence, fact, note, rows);
-            if ignored.as_ref().is_none_or(|(rank, _)| layer.rank < *rank) {
-                ignored = Some((layer.rank, format!("{value} in {}", layer.name)));
+            if ignored
+                .as_ref()
+                .is_none_or(|(place, _)| layer.place < *place)
+            {
+                ignored = Some((layer.place, format!("{value} in {}", layer.name)));
             }
         } else {
             deciding.push(occurrence);
         }
     }
-    let Some(best) = deciding.first().map(|o| o.layer.rank) else {
+    let Some(best) = deciding.first().map(|o| o.layer.place) else {
         return;
     };
 
@@ -504,7 +514,7 @@ fn decide(
     // what it sets.
     if fact.merge() == MergeKind::Scalar
         && let Some(note) = unplaced.iter().find_map(|layer| {
-            if layer.rank >= best || !in_scope(fact, layer.name) {
+            if layer.place >= best || !in_scope(fact, layer.name) {
                 return None;
             }
             match (&layer.role, &layer.object) {
@@ -531,8 +541,8 @@ fn decide(
 
     // With no row above an ignored one, nothing states what the harness applies instead.
     if fact.merge() == MergeKind::Scalar
-        && let Some((rank, what)) = &ignored
-        && *rank < best
+        && let Some((place, what)) = &ignored
+        && *place < best
     {
         for occurrence in &deciding {
             rows.push(row(
