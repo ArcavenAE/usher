@@ -2133,10 +2133,14 @@ fn assert_shadowed(map: &SettingsMap, layer: &str, winner: &str, winner_file: &P
 }
 
 #[track_caller]
-fn assert_unstated(map: &SettingsMap, layer: &str) {
+fn assert_unstated(map: &SettingsMap, layer: &str, value: &str, ignored_in: &str) {
     let row = reading(map, MODE, layer);
     assert_eq!(row.status, ReadingStatus::NotDecided, "{layer}: {row:?}");
-    assert!(note_has(row, UNSTATED), "{layer}: {row:?}");
+    assert_eq!(
+        row.note.as_deref(),
+        Some(format!("{value} in {ignored_in} is not applied; {UNSTATED}").as_str()),
+        "{row:?}"
+    );
 }
 
 #[test]
@@ -2150,7 +2154,7 @@ fn auto_in_the_project_file_is_not_applied_and_what_applies_instead_is_not_state
         ],
     );
     assert_ignored(&map, "project", "auto");
-    assert_unstated(&map, "user");
+    assert_unstated(&map, "user", "auto", "project");
 }
 
 #[test]
@@ -2164,7 +2168,7 @@ fn bypass_permissions_in_the_local_file_is_not_applied() {
         ],
     );
     assert_ignored(&map, "local", "bypassPermissions");
-    assert_unstated(&map, "user");
+    assert_unstated(&map, "user", "bypassPermissions", "local");
 }
 
 #[test]
@@ -2180,7 +2184,7 @@ fn ignored_rows_in_both_project_and_local_are_each_reported() {
     );
     assert_ignored(&map, "project", "auto");
     assert_ignored(&map, "local", "bypassPermissions");
-    assert_unstated(&map, "user");
+    assert_unstated(&map, "user", "bypassPermissions", "local");
 }
 
 #[test]
@@ -2346,8 +2350,8 @@ fn every_row_below_an_ignored_local_value_is_not_decided() {
         ],
     );
     assert_ignored(&map, "local", "auto");
-    assert_unstated(&map, "project");
-    assert_unstated(&map, "user");
+    assert_unstated(&map, "project", "auto", "local");
+    assert_unstated(&map, "user", "auto", "local");
 }
 
 #[test]
@@ -2394,4 +2398,65 @@ fn an_ignored_value_is_matched_exactly() {
         assert_status(&map, "project", ReadingStatus::InEffect);
         assert_shadowed(&map, "user", "project", &rig.project_file());
     }
+}
+
+// Two local files share the local layer: the repository root's is listed first and ranks
+// above the starting directory's.
+
+/// Writes each `defaultMode` text to the root and starting directory local files, then maps
+/// from the starting directory. Returns the map and the two paths.
+fn two_local_mode_map(root: &str, start: &str) -> (SettingsMap, PathBuf, PathBuf) {
+    let rig = Rig::new();
+    let start_dir = rig.repo.join("pkg");
+    fs::create_dir_all(&start_dir).expect("start dir");
+    let root_file = rig.write(&rig.local_file(), root);
+    let start_file = rig.write(&start_dir.join(".claude/settings.local.json"), start);
+    let adapter = rig.adapter(KnowledgeFile::embedded().expect("embedded"));
+    let context = rig.context_in(&start_dir, Some(VERSION), &[]);
+    let listing = rig.listing(&adapter, &context);
+    let map = adapter.map_settings(&listing, &context).expect("a map");
+    (map, root_file, start_file)
+}
+
+#[track_caller]
+fn row_from<'a>(map: &'a SettingsMap, file: &Path) -> &'a SettingReading {
+    readings(map, MODE)
+        .into_iter()
+        .find(|r| r.source_path == file)
+        .unwrap_or_else(|| panic!("no row from {}: {:?}", file.display(), map.readings))
+}
+
+#[test]
+fn an_ignored_value_in_the_root_local_file_leaves_the_starting_one_not_decided() {
+    let (map, root_file, start_file) = two_local_mode_map(&mode("auto"), &mode("plan"));
+    assert_eq!(row_from(&map, &root_file).status, ReadingStatus::Unread);
+    let start = row_from(&map, &start_file);
+    assert_eq!(start.status, ReadingStatus::NotDecided, "{start:?}");
+    assert_eq!(
+        start.note.as_deref(),
+        Some(format!("auto in local is not applied; {UNSTATED}").as_str())
+    );
+}
+
+#[test]
+fn an_ignored_value_in_the_starting_local_file_leaves_the_root_in_effect() {
+    let (map, root_file, start_file) = two_local_mode_map(&mode("plan"), &mode("auto"));
+    let root = row_from(&map, &root_file);
+    assert_eq!(root.status, ReadingStatus::InEffect, "{root:?}");
+    assert_eq!(row_from(&map, &start_file).status, ReadingStatus::Unread);
+}
+
+#[test]
+fn an_unreadable_root_local_file_leaves_the_starting_one_not_decided() {
+    let (map, _, start_file) = two_local_mode_map("{", &mode("plan"));
+    let start = row_from(&map, &start_file);
+    assert_eq!(start.status, ReadingStatus::NotDecided, "{start:?}");
+    assert_eq!(start.note.as_deref(), Some("local file could not be read"));
+}
+
+#[test]
+fn an_unreadable_starting_local_file_does_not_block_the_root_value() {
+    let (map, root_file, _) = two_local_mode_map(&mode("plan"), "{");
+    let root = row_from(&map, &root_file);
+    assert_eq!(root.status, ReadingStatus::InEffect, "{root:?}");
 }
