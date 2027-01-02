@@ -1245,3 +1245,73 @@ fn a_repeat_that_is_not_next_to_its_first_is_still_refused() {
         refused(&model_ignoring(entry), "demo.key-mode", "listed twice");
     }
 }
+
+// ---- schema 8: listed values and keys that wait for folder trust ------------------------
+
+/// FILE at schema 8, with `extra` added to the model or the allow item.
+fn at_8(item: &str, extra: &str) -> String {
+    let (old, head) = match item {
+        "model" => (
+            MODEL,
+            r#"key = "model", merge = "scalar", sensitive = false, scopes = ["any"]"#,
+        ),
+        _ => (
+            ALLOW,
+            r#"key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"]"#,
+        ),
+    };
+    with(old, &format!("settings_key = {{ {head}, {extra} }}"))
+        .replace("schema_version = 7", "schema_version = 8")
+}
+
+#[test]
+fn the_new_fields_load_at_schema_8() {
+    accepts(&at_8(
+        "model",
+        r#"valid_values = ["a", "b"], managed_invalid_reads_as = "a""#,
+    ));
+    accepts(&at_8(
+        "allow",
+        r#"needs_trust = { layers = ["project"], if_repository_supplied = ["local"] }"#,
+    ));
+}
+
+#[test]
+fn bad_listed_values_and_trust_layers_are_refused() {
+    for (item, extra, why) in [
+        ("allow", r#"valid_values = ["a"]"#, "needs a scalar key"),
+        ("model", "valid_values = []", "non-empty list"),
+        ("model", r#"valid_values = ["a", "a"]"#, "listed twice"),
+        (
+            "model",
+            r#"managed_invalid_reads_as = "a""#,
+            "needs `valid_values`",
+        ),
+        (
+            "model",
+            r#"valid_values = ["a"], managed_invalid_reads_as = "b""#,
+            "is not in `valid_values`",
+        ),
+        (
+            "allow",
+            r#"needs_trust = { layers = ["managed"] }"#,
+            "is not one of user, project, local",
+        ),
+        ("allow", "needs_trust = {}", "names no layer"),
+        (
+            "allow",
+            r#"needs_trust = { layers = ["local"], if_repository_supplied = ["local"] }"#,
+            "listed twice",
+        ),
+    ] {
+        rejects(&at_8(item, extra), &["settings_key", why]);
+    }
+}
+
+#[test]
+fn the_embedded_file_is_schema_8_and_a_schema_7_file_is_refused() {
+    let file = KnowledgeFile::embedded().expect("the embedded file");
+    assert_eq!(file.version().schema_version(), 8);
+    assert_eq!(file.version().sequence(), 10);
+    rejects(FILE, &["schema 7", "schema 8"]);
+}
