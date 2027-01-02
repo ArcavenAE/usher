@@ -209,7 +209,7 @@ fn the_entry_applies_to_its_range_and_to_no_version_outside_it() {
 #[test]
 fn a_content_change_raises_the_seed_sequence() {
     let file = KnowledgeFile::embedded().expect("the embedded file passes the check");
-    assert_eq!(file.version().schema_version(), 6);
+    assert_eq!(file.version().schema_version(), 7);
     assert!(
         file.version().sequence() >= 6,
         "the new items raise the sequence from 5, found {}",

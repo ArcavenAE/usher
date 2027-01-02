@@ -20,9 +20,10 @@ mod build_keys;
 
 pub use fetch::fetch_update;
 pub use schema::{
-    Binding, Class, Date, EnvOverride, Item, KnowledgeFile, KnowledgeVersion, LaunchVariable,
-    Layer, MergeKind, Platform, ReadRule, Reference, ReferenceKind, Scopes, SeatFact, SeatPart,
-    SeatRead, SettingsKeyFact, SourceFact, SourceLayer, VersionFrom, VersionRule,
+    Binding, Class, Date, EnvOverride, IgnoredValues, Item, KnowledgeFile, KnowledgeVersion,
+    LaunchVariable, Layer, MergeKind, Platform, ReadRule, Reference, ReferenceKind, Scopes,
+    SeatFact, SeatPart, SeatRead, SettingsKeyFact, SourceFact, SourceLayer, VersionFrom,
+    VersionRule,
 };
 pub use support::{Capability, SupportReport};
 pub use trust::TrustedKeys;

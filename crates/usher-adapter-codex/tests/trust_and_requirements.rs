@@ -27,7 +27,7 @@ fn knowledge() -> KnowledgeFile {
         "project_doc_fallback_filenames",
         "mcp_servers.fixture.enabled",
     ];
-    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    let mut text = String::from("schema_version = 7\nsequence = 30\n");
     for (n, key) in keys.iter().enumerate() {
         text.push_str(&format!(
             r#"

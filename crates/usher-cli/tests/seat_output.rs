@@ -14,7 +14,7 @@ use usher_store::{SeatRow, Store};
 use usher_testkit::{MlDsaSigner, ScratchHome};
 
 const FIXTURE: &str = r#"
-schema_version = 6
+schema_version = 7
 sequence = 99
 
 [[item]]

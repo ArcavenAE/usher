@@ -1,4 +1,4 @@
-//! Story 1.6, PR A: schema 6, the `settings-keys` class and the cross-layer stack.
+//! Story 1.6, PR A: schema 7, the `settings-keys` class and the cross-layer stack.
 //! A settings-key item names one key a harness reads, how it merges across layers, whether
 //! its value is never read, and the environment variable that overrides it. A `layers`
 //! item carries the vendor's cross-layer order, highest first, so precedence is data and
@@ -10,7 +10,7 @@
 use usher_knowledge::{Class, KnowledgeFile, Layer, MergeKind, ReferenceKind, Scopes, SourceLayer};
 
 const FILE: &str = r#"
-schema_version = 6
+schema_version = 7
 sequence = 12
 
 [[item]]
@@ -106,9 +106,9 @@ fn accepts(text: &str) {
 }
 
 #[test]
-fn a_schema_6_file_carries_settings_keys_with_merge_kind_sensitivity_and_override() {
-    let file = KnowledgeFile::parse(FILE).expect("a valid schema 6 file");
-    assert_eq!(file.version().schema_version(), 6);
+fn a_schema_7_file_carries_settings_keys_with_merge_kind_sensitivity_and_override() {
+    let file = KnowledgeFile::parse(FILE).expect("a valid schema 7 file");
+    assert_eq!(file.version().schema_version(), 7);
     let items = file.items();
     assert_eq!(items.len(), 6);
     let model = &items[1];
@@ -143,7 +143,7 @@ fn a_schema_6_file_carries_settings_keys_with_merge_kind_sensitivity_and_overrid
 
 #[test]
 fn a_layers_item_carries_the_cross_layer_stack_highest_first() {
-    let file = KnowledgeFile::parse(FILE).expect("a valid schema 6 file");
+    let file = KnowledgeFile::parse(FILE).expect("a valid schema 7 file");
     let stack = &file.items()[0];
     assert_eq!(stack.class(), Class::Layers);
     assert_eq!(
@@ -156,8 +156,8 @@ fn a_layers_item_carries_the_cross_layer_stack_highest_first() {
 #[test]
 fn a_schema_4_file_is_refused_naming_both_schemas() {
     rejects(
-        &with("schema_version = 6", "schema_version = 4"),
-        &["schema 4", "schema 6"],
+        &with("schema_version = 7", "schema_version = 4"),
+        &["schema 4", "schema 7"],
     );
 }
 
@@ -860,16 +860,16 @@ fn schema6(old: &str, new: &str) -> String {
 }
 
 #[test]
-fn the_embedded_file_is_schema_6() {
+fn the_embedded_file_is_schema_7() {
     let file = KnowledgeFile::embedded().expect("the embedded file");
-    assert_eq!(file.version().schema_version(), 6);
+    assert_eq!(file.version().schema_version(), 7);
 }
 
 #[test]
-fn a_schema_5_file_is_refused_naming_both_schemas() {
+fn a_schema_6_file_is_refused_naming_both_schemas() {
     rejects(
-        &with("schema_version = 6", "schema_version = 5"),
-        &["schema 5", "schema 6"],
+        &with("schema_version = 7", "schema_version = 6"),
+        &["schema 7", "schema 7"],
     );
 }
 
@@ -1009,4 +1009,171 @@ fn a_mark_that_is_not_a_boolean_is_refused() {
             );
         }
     }
+}
+
+// ---- Story 1.7, A0: values a layer ignores ----
+
+const PICKER: &str = r#"settings_key = { key = "modelPicker", merge = "own-rule", sensitive = false, scopes = ["any"] }"#;
+
+/// The model item (scalar, any layer) with an `ignored_values` entry added.
+fn model_ignoring(ignored: &str) -> String {
+    with(
+        MODEL,
+        &format!(
+            r#"settings_key = {{ key = "model", merge = "scalar", sensitive = false, scopes = ["any"], ignored_values = {ignored} }}"#
+        ),
+    )
+}
+
+/// Refused, and the message names the item, the field and what is wrong with it.
+fn refused(text: &str, item: &str, why: &str) {
+    let shown = KnowledgeFile::parse(text).err().map(|e| e.to_string());
+    assert!(
+        shown.is_some(),
+        "a bad `ignored_values` on {item} was accepted; it must be refused: {why}"
+    );
+    let shown = shown.unwrap_or_default();
+    for needle in [item, "ignored_values", why] {
+        assert!(shown.contains(needle), "`{needle}` not in `{shown}`");
+    }
+}
+
+fn ignored_of(text: &str, key: &str) -> Option<(Vec<SourceLayer>, Vec<String>)> {
+    let file = KnowledgeFile::parse(text).expect("a valid file");
+    file.items()
+        .iter()
+        .filter_map(|i| i.settings_key())
+        .find(|f| f.key() == key)
+        .expect("the key")
+        .ignored_values()
+        .map(|i| (i.layers().to_vec(), i.values().to_vec()))
+}
+
+#[test]
+fn the_seed_says_default_mode_auto_and_bypass_are_ignored_in_project_and_local() {
+    let file = KnowledgeFile::embedded().expect("the embedded file");
+    let fact = seed_fact(&file, "permissions.defaultMode");
+    assert_eq!(
+        fact.ignored_values()
+            .map(|i| (i.layers().to_vec(), i.values().to_vec())),
+        Some((
+            vec![SourceLayer::Project, SourceLayer::Local],
+            vec!["auto".to_string(), "bypassPermissions".to_string()]
+        )),
+        "the seed must say which defaultMode values project and local files do not apply"
+    );
+}
+
+#[test]
+fn ignored_values_load_on_a_scalar_key_and_on_an_own_rule_key() {
+    let want = Some((vec![SourceLayer::Project], vec!["fast".to_string()]));
+    let entry = r#"{ layers = ["project"], values = ["fast"] }"#;
+    assert_eq!(
+        ignored_of(&model_ignoring(entry), "model"),
+        want,
+        "a scalar key keeps its ignored values"
+    );
+    let own = with(
+        PICKER,
+        r#"settings_key = { key = "modelPicker", merge = "own-rule", sensitive = false, scopes = ["any"], ignored_values = { layers = ["project"], values = ["fast"] } }"#,
+    );
+    assert_eq!(
+        ignored_of(&own, "modelPicker"),
+        want,
+        "an own-rule key keeps its ignored values"
+    );
+}
+
+#[test]
+fn ignored_values_that_are_not_a_table_are_refused() {
+    for entry in ["true", r#""auto""#, r#"["auto"]"#] {
+        refused(&model_ignoring(entry), "demo.key-mode", "must be a table");
+    }
+}
+
+#[test]
+fn ignored_values_need_a_non_empty_list_of_layers_and_of_values() {
+    for (entry, why) in [
+        (r#"{ values = ["fast"] }"#, "`layers`"),
+        (r#"{ layers = [], values = ["fast"] }"#, "`layers`"),
+        (r#"{ layers = ["project"] }"#, "`values`"),
+        (r#"{ layers = ["project"], values = [] }"#, "`values`"),
+    ] {
+        refused(&model_ignoring(entry), "demo.key-mode", why);
+    }
+}
+
+#[test]
+fn an_ignoring_layer_must_be_a_named_layer() {
+    for name in ["any", "system"] {
+        let entry = format!(r#"{{ layers = ["{name}"], values = ["fast"] }}"#);
+        refused(
+            &model_ignoring(&entry),
+            "demo.key-mode",
+            "managed, user, project, local",
+        );
+    }
+}
+
+#[test]
+fn an_ignored_value_must_be_a_non_blank_string() {
+    for values in ["[1]", "[true]", r#"[""]"#, r#"["  "]"#] {
+        let entry = format!(r#"{{ layers = ["project"], values = {values} }}"#);
+        refused(&model_ignoring(&entry), "demo.key-mode", "non-empty string");
+    }
+}
+
+#[test]
+fn ignored_values_list_nothing_twice() {
+    for entry in [
+        r#"{ layers = ["project", "project"], values = ["fast"] }"#,
+        r#"{ layers = ["project"], values = ["fast", "fast"] }"#,
+    ] {
+        refused(&model_ignoring(entry), "demo.key-mode", "listed twice");
+    }
+}
+
+#[test]
+fn an_ignoring_layer_outside_the_keys_scopes_is_refused() {
+    let item = |layer: &str| {
+        with(
+            MODEL,
+            &format!(
+                r#"settings_key = {{ key = "model", merge = "scalar", sensitive = false, scopes = ["user", "project"], ignored_values = {{ layers = ["{layer}"], values = ["fast"] }} }}"#
+            ),
+        )
+    };
+    accepts(&item("project"));
+    refused(&item("local"), "demo.key-mode", "not in `scopes`");
+}
+
+#[test]
+fn ignored_values_on_a_sensitive_key_are_refused() {
+    let text = with(
+        MODEL,
+        r#"settings_key = { key = "model", merge = "scalar", sensitive = true, scopes = ["any"], ignored_values = { layers = ["project"], values = ["fast"] } }"#,
+    );
+    refused(&text, "demo.key-mode", "needs `sensitive = false`");
+}
+
+#[test]
+fn ignored_values_on_a_merging_key_are_refused() {
+    for merge in ["list-merge", "object-merge"] {
+        let text = with(
+            MODEL,
+            &format!(
+                r#"settings_key = {{ key = "model", merge = "{merge}", sensitive = false, scopes = ["any"], ignored_values = {{ layers = ["project"], values = ["fast"] }} }}"#
+            ),
+        );
+        refused(&text, "demo.key-mode", "scalar or own-rule");
+    }
+}
+
+#[test]
+fn an_unknown_field_inside_ignored_values_is_refused() {
+    refused(
+        &model_ignoring(r#"{ layers = ["project"], values = ["fast"], instead = "user" }"#),
+        "demo.key-mode",
+        "instead",
+    );
 }

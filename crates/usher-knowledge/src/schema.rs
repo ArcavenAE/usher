@@ -19,7 +19,7 @@ use crate::{Version, VersionRange};
 const EMBEDDED: &str = include_str!("../knowledge/harness-knowledge.toml");
 
 /// The only schema version this build reads.
-const SUPPORTED_SCHEMA: u32 = 6;
+const SUPPORTED_SCHEMA: u32 = 7;
 
 const STEP: &str = "load harness knowledge";
 const NEXT: &str =
@@ -467,6 +467,26 @@ pub enum Scopes {
     Layers(Vec<SourceLayer>),
 }
 
+/// Values of a settings key that the harness does not apply from some layers. It states
+/// nothing about what applies instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredValues {
+    layers: Vec<SourceLayer>,
+    values: Vec<String>,
+}
+
+impl IgnoredValues {
+    /// The layers whose files do not get these values applied.
+    pub fn layers(&self) -> &[SourceLayer] {
+        &self.layers
+    }
+
+    /// The values that are not applied from those layers.
+    pub fn values(&self) -> &[String] {
+        &self.values
+    }
+}
+
 /// What harness knowledge says about one settings key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsKeyFact {
@@ -478,6 +498,7 @@ pub struct SettingsKeyFact {
     profile_ownable: bool,
     defaults_rule: bool,
     readable_reason: Option<String>,
+    ignored_values: Option<IgnoredValues>,
 }
 
 impl SettingsKeyFact {
@@ -494,6 +515,11 @@ impl SettingsKeyFact {
     /// Whether the value is never read or stored, even though the key is listed.
     pub fn sensitive(&self) -> bool {
         self.sensitive
+    }
+
+    /// The values the harness does not apply from some layers, if knowledge names any.
+    pub fn ignored_values(&self) -> Option<&IgnoredValues> {
+        self.ignored_values.as_ref()
     }
 
     /// The layers whose files may set the key.
@@ -1524,6 +1550,7 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
             "profile_ownable",
             "defaults_rule",
             "readable_reason",
+            "ignored_values",
         ],
         &owner,
     )?;
@@ -1623,6 +1650,7 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
         profile_ownable,
         defaults_rule,
         readable_reason,
+        ignored_values: None,
     })
 }
 
@@ -2167,7 +2195,7 @@ mod tests {
     use super::*;
 
     const VALID: &str = r#"
-schema_version = 6
+schema_version = 7
 sequence = 7
 
 [[item]]
@@ -2302,7 +2330,7 @@ capabilities = ["inventory", "map"]
             &VALID.replace("sequence = 7", "sequence = \"seven\""),
             "sequence",
         );
-        rejects(&VALID.replace("schema_version = 6\n", ""), "schema_version");
+        rejects(&VALID.replace("schema_version = 7\n", ""), "schema_version");
     }
 
     #[test]
@@ -2312,15 +2340,15 @@ capabilities = ["inventory", "map"]
 
     #[test]
     fn items_must_be_tables() {
-        rejects("schema_version = 6\nsequence = 1\nitem = 3\n", "[[item]]");
+        rejects("schema_version = 7\nsequence = 1\nitem = 3\n", "[[item]]");
     }
 
     #[test]
     fn the_file_reports_its_version() {
         let file = KnowledgeFile::parse(VALID).expect("valid");
         assert_eq!(file.version().sequence(), 7);
-        assert_eq!(file.version().schema_version(), 6);
-        assert_eq!(file.version().to_string(), "knowledge v7 (schema 6)");
+        assert_eq!(file.version().schema_version(), 7);
+        assert_eq!(file.version().to_string(), "knowledge v7 (schema 7)");
     }
 
     #[test]
@@ -2343,7 +2371,7 @@ capabilities = ["inventory", "map"]
         assert!(lines.contains(&"demo 1.5.0: apply unsupported".to_string()));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("knowledge v7 (schema 6)")
+            Some("knowledge v7 (schema 7)")
         );
     }
 

@@ -33,7 +33,7 @@ fn knowledge() -> KnowledgeFile {
         ("fx-extensions", "extensions", false),
         ("fx-token-hint", "extensions.token_hint", true),
     ];
-    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    let mut text = String::from("schema_version = 7\nsequence = 30\n");
     for (id, key, sensitive) in keys {
         text.push_str(&format!(
             r#"

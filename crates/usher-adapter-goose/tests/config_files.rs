@@ -42,7 +42,7 @@ fn knowledge() -> KnowledgeFile {
         ("fx-built-in-type", "extensions.developer.type", false),
         ("fx-built-in-enabled", "extensions.developer.enabled", false),
     ];
-    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    let mut text = String::from("schema_version = 7\nsequence = 30\n");
     for (id, key, sensitive) in keys {
         text.push_str(&format!(
             r#"
