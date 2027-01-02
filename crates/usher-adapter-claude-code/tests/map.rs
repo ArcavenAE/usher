@@ -2116,6 +2116,18 @@ fn assert_status(map: &SettingsMap, layer: &str, status: ReadingStatus) {
     assert_eq!(row.status, status, "{layer}: {row:?}");
 }
 
+/// A shadowed row names the row that wins, never an ignored one.
+#[track_caller]
+fn assert_shadowed(map: &SettingsMap, layer: &str, winner: &str, winner_file: &Path) {
+    let row = reading(map, MODE, layer);
+    assert_eq!(row.status, ReadingStatus::Shadowed, "{layer}: {row:?}");
+    assert_eq!(
+        row.note.as_deref(),
+        Some(format!("shadowed by {winner} ({})", winner_file.display()).as_str()),
+        "{row:?}"
+    );
+}
+
 #[track_caller]
 fn assert_unstated(map: &SettingsMap, layer: &str) {
     let row = reading(map, MODE, layer);
@@ -2187,7 +2199,7 @@ fn auto_takes_effect_from_the_user_file_and_from_the_managed_file() {
         &[(managed_file(&rig), "auto"), (rig.user_file(), "plan")],
     );
     assert_status(&map, "managed", ReadingStatus::InEffect);
-    assert_status(&map, "user", ReadingStatus::Shadowed);
+    assert_shadowed(&map, "user", "managed", &managed_file(&rig));
 }
 
 #[test]
@@ -2201,7 +2213,7 @@ fn a_project_value_that_is_not_ignored_takes_effect_over_the_user_value() {
         ],
     );
     assert_status(&map, "project", ReadingStatus::InEffect);
-    assert_status(&map, "user", ReadingStatus::Shadowed);
+    assert_shadowed(&map, "user", "project", &rig.project_file());
 }
 
 #[test]
@@ -2217,7 +2229,7 @@ fn a_managed_value_above_an_ignored_row_shadows_everything_below() {
     );
     assert_status(&map, "managed", ReadingStatus::InEffect);
     assert_ignored(&map, "project", "auto");
-    assert_status(&map, "user", ReadingStatus::Shadowed);
+    assert_shadowed(&map, "user", "managed", &managed_file(&rig));
 }
 
 #[test]
@@ -2233,7 +2245,7 @@ fn a_local_value_above_an_ignored_project_row_takes_effect() {
     );
     assert_status(&map, "local", ReadingStatus::InEffect);
     assert_ignored(&map, "project", "auto");
-    assert_status(&map, "user", ReadingStatus::Shadowed);
+    assert_shadowed(&map, "user", "local", &rig.local_file());
 }
 
 /// A layer above that cannot be read may hold the value that wins, so nothing below it
@@ -2306,4 +2318,76 @@ settings_key = { key = "fx.mode", merge = "scalar", sensitive = false, scopes = 
     );
     let user = reading(&map, "fx.mode", "user");
     assert_eq!(user.status, ReadingStatus::NotDecided, "{user:?}");
+
+    // The knowledge ignores local only: the same value in the project file takes effect.
+    let rig = Rig::new();
+    rig.write(&rig.project_file(), r#"{"fx": {"mode": "danger"}}"#);
+    let context = rig.context(&[]);
+    let adapter = rig.adapter(KnowledgeFile::parse(&knowledge).expect("fixture"));
+    let listing = rig.listing(&adapter, &context);
+    let map = adapter.map_settings(&listing, &context).expect("a map");
+    let project = reading(&map, "fx.mode", "project");
+    assert_eq!(project.status, ReadingStatus::InEffect, "{project:?}");
+}
+
+#[test]
+fn every_row_below_an_ignored_local_value_is_not_decided() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.local_file(), "auto"),
+            (rig.project_file(), "plan"),
+            (rig.user_file(), "acceptEdits"),
+        ],
+    );
+    assert_ignored(&map, "local", "auto");
+    assert_unstated(&map, "project");
+    assert_unstated(&map, "user");
+}
+
+#[test]
+fn a_key_with_its_own_merge_rule_still_reports_an_ignored_value() {
+    let rig = Rig::new();
+    let knowledge = format!(
+        "{FIXTURE}\n{}",
+        r#"[[item]]
+id = "claude-code.fx-own"
+harness = "claude-code"
+layer = "fast"
+class = "settings-keys"
+versions = ">=2.1.317, <3.0.0"
+summary = "A key with its own rule and a value one layer ignores."
+reference = { kind = "vendor-docs", locator = "https://example.test/docs/own" }
+last_verified = 2026-11-20
+settings_key = { key = "fx.own", merge = "own-rule", sensitive = false, scopes = ["any"], ignored_values = { layers = ["local"], values = ["danger"] } }
+"#
+    );
+    rig.write(&rig.user_file(), r#"{"fx": {"own": "safe"}}"#);
+    rig.write(&rig.local_file(), r#"{"fx": {"own": "danger"}}"#);
+    let adapter = rig.adapter(KnowledgeFile::parse(&knowledge).expect("fixture"));
+    let context = rig.context(&[]);
+    let listing = rig.listing(&adapter, &context);
+    let map = adapter.map_settings(&listing, &context).expect("a map");
+    let local = reading(&map, "fx.own", "local");
+    assert_eq!(local.status, ReadingStatus::Unread, "{local:?}");
+    assert_eq!(
+        local.note.as_deref(),
+        Some("not applied from local; knowledge item claude-code.fx-own")
+    );
+    let user = reading(&map, "fx.own", "user");
+    assert_eq!(user.status, ReadingStatus::NotDecided, "{user:?}");
+}
+
+#[test]
+fn an_ignored_value_is_matched_exactly() {
+    for value in ["Auto", "automatic"] {
+        let rig = Rig::new();
+        let map = mode_map(
+            &rig,
+            &[(rig.user_file(), "plan"), (rig.project_file(), value)],
+        );
+        assert_status(&map, "project", ReadingStatus::InEffect);
+        assert_shadowed(&map, "user", "project", &rig.project_file());
+    }
 }
