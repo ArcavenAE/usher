@@ -2274,6 +2274,16 @@ fn an_unreadable_layer_above_leaves_the_rows_below_not_decided() {
         );
         assert_ignored(&map, "project", "auto");
         assert_status(&map, "user", ReadingStatus::NotDecided);
+        // The project row alone would leave the user row not decided, so pin the reason.
+        let layer = if broken_is_managed {
+            "managed"
+        } else {
+            "local"
+        };
+        assert_eq!(
+            reading(&map, MODE, "user").note.as_deref(),
+            Some(format!("{layer} file could not be read").as_str())
+        );
     }
 }
 
@@ -2387,6 +2397,7 @@ settings_key = { key = "fx.own", merge = "own-rule", sensitive = false, scopes =
     assert_eq!(user.status, ReadingStatus::NotDecided, "{user:?}");
 }
 
+/// Pins exact matching. usher does not judge whether a value is one Claude Code knows.
 #[test]
 fn an_ignored_value_is_matched_exactly() {
     for value in ["Auto", "automatic"] {

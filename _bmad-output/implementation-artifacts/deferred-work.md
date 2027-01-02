@@ -111,3 +111,12 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: deferred on 2027-01-02. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. The page says trusting a parent folder does not count for allow rules or additional directories, so a parent's record does not cover them. It also says trust accepted in the home directory is held for the session only and not written, so a missing record there does not show that trust was never accepted.
   evidence: <https://code.claude.com/docs/en/permissions>, "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. `allow` and `additionalDirectories` in the committed project file wait for trust, `deny` and `ask` still apply; whole project layers are not skipped.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: a value Claude Code does not know, or of the wrong type, in a higher file reads in effect and shadows a good value below, for `permissions.defaultMode` as for other scalar keys. Harness knowledge states no valid values per key.
+  evidence: the Claude Code map matches only the values knowledge says a layer ignores, and ranks every other value as it stands.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: `auto` or `bypassPermissions` in the user file reads in effect also when the key that disables that mode is set (`disableAutoMode`, also accepted as `permissions.disableAutoMode`, or `permissions.disableBypassPermissionsMode`). The map does not read those keys.
+  evidence: <https://code.claude.com/docs/en/settings-reference#disableautomode> and <https://code.claude.com/docs/en/settings-reference#permissions-disablebypasspermissionsmode>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: a settings file in a folder usher may not enter is listed under `not_checked`, which the map does not read, so the layer below reads in effect.
+  evidence: the Claude Code source listing names such a file in `not_checked` and leaves it out of `sources`; the map reads only `sources`.
