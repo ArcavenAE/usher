@@ -19,7 +19,7 @@ use crate::{Version, VersionRange};
 const EMBEDDED: &str = include_str!("../knowledge/harness-knowledge.toml");
 
 /// The only schema version this build reads.
-const SUPPORTED_SCHEMA: u32 = 7;
+const SUPPORTED_SCHEMA: u32 = 8;
 
 const STEP: &str = "load harness knowledge";
 const NEXT: &str =
@@ -489,6 +489,26 @@ impl IgnoredValues {
     }
 }
 
+/// The layers whose entries for a key the harness applies only in a trusted folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedsTrust {
+    layers: Vec<SourceLayer>,
+    if_repository_supplied: Vec<SourceLayer>,
+}
+
+impl NeedsTrust {
+    /// The layers whose entries wait for folder trust.
+    pub fn layers(&self) -> &[SourceLayer] {
+        &self.layers
+    }
+
+    /// The layers whose entries wait for folder trust only when the repository supplies the
+    /// file: git tracks it, or `.claude` is a symlink.
+    pub fn if_repository_supplied(&self) -> &[SourceLayer] {
+        &self.if_repository_supplied
+    }
+}
+
 /// What harness knowledge says about one settings key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsKeyFact {
@@ -501,6 +521,9 @@ pub struct SettingsKeyFact {
     defaults_rule: bool,
     readable_reason: Option<String>,
     ignored_values: Option<IgnoredValues>,
+    valid_values: Option<Vec<String>>,
+    managed_invalid_reads_as: Option<String>,
+    needs_trust: Option<NeedsTrust>,
 }
 
 impl SettingsKeyFact {
@@ -522,6 +545,22 @@ impl SettingsKeyFact {
     /// The values the harness does not apply from some layers, if knowledge names any.
     pub fn ignored_values(&self) -> Option<&IgnoredValues> {
         self.ignored_values.as_ref()
+    }
+
+    /// Every value the harness takes for this key, where the vendor gives a closed list. A
+    /// value outside it, or of another type, is not applied.
+    pub fn valid_values(&self) -> Option<&[String]> {
+        self.valid_values.as_deref()
+    }
+
+    /// What an unlisted value in a managed source reads as, where the vendor says.
+    pub fn managed_invalid_reads_as(&self) -> Option<&str> {
+        self.managed_invalid_reads_as.as_deref()
+    }
+
+    /// The layers whose entries wait for folder trust.
+    pub fn needs_trust(&self) -> Option<&NeedsTrust> {
+        self.needs_trust.as_ref()
     }
 
     /// The layers whose files may set the key.
@@ -1553,6 +1592,9 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
             "defaults_rule",
             "readable_reason",
             "ignored_values",
+            "valid_values",
+            "managed_invalid_reads_as",
+            "needs_trust",
         ],
         &owner,
     )?;
@@ -1639,6 +1681,12 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
         .get("ignored_values")
         .map(|entry| parse_ignored_values(entry, &owner, merge, sensitive, &scopes))
         .transpose()?;
+    let valid_values = parse_valid_values(fact, &owner, merge, sensitive)?;
+    let managed_invalid_reads_as = parse_managed_invalid(fact, &owner, valid_values.as_deref())?;
+    let needs_trust = fact
+        .get("needs_trust")
+        .map(|entry| parse_needs_trust(entry, &owner, merge, &scopes))
+        .transpose()?;
     if key.starts_with("env.") && !sensitive && readable_reason.is_none() {
         return Err(fail(
             format!("{owner}: sensitive"),
@@ -1657,6 +1705,9 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
         defaults_rule,
         readable_reason,
         ignored_values,
+        valid_values,
+        managed_invalid_reads_as,
+        needs_trust,
     })
 }
 
@@ -1706,6 +1757,104 @@ fn parse_ignored_values(
         .map(str::to_string)
         .collect();
     Ok(IgnoredValues { layers, values })
+}
+
+/// The closed list of a readable scalar key, when it states one.
+fn parse_valid_values(
+    fact: &dyn TableLike,
+    owner: &str,
+    merge: MergeKind,
+    sensitive: bool,
+) -> Result<Option<Vec<String>>, UsherError> {
+    if fact.get("valid_values").is_none() {
+        return Ok(None);
+    }
+    if merge != MergeKind::Scalar {
+        return Err(fail(owner, "`valid_values` needs a scalar key"));
+    }
+    if sensitive {
+        return Err(fail(owner, "`valid_values` needs `sensitive = false`"));
+    }
+    Ok(Some(
+        distinct_strings(fact, "valid_values", owner)?
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    ))
+}
+
+/// What an unlisted managed value reads as: one of the listed values.
+fn parse_managed_invalid(
+    fact: &dyn TableLike,
+    owner: &str,
+    valid: Option<&[String]>,
+) -> Result<Option<String>, UsherError> {
+    if fact.get("managed_invalid_reads_as").is_none() {
+        return Ok(None);
+    }
+    let value = text_field(fact, "managed_invalid_reads_as", owner)?;
+    let valid =
+        valid.ok_or_else(|| fail(owner, "`managed_invalid_reads_as` needs `valid_values`"))?;
+    if !valid.iter().any(|listed| listed == value) {
+        return Err(fail(owner, format!("`{value}` is not in `valid_values`")));
+    }
+    Ok(Some(value.to_string()))
+}
+
+/// The `needs_trust` table of a list key.
+fn parse_needs_trust(
+    entry: &TomlItem,
+    owner: &str,
+    merge: MergeKind,
+    scopes: &Scopes,
+) -> Result<NeedsTrust, UsherError> {
+    let owner = format!("{owner}: needs_trust");
+    let table = entry.as_table_like().ok_or_else(|| {
+        fail(
+            owner.clone(),
+            "`needs_trust` must be a table with `layers` or `if_repository_supplied`",
+        )
+    })?;
+    reject_unknown_keys(table, &["layers", "if_repository_supplied"], &owner)?;
+    if merge != MergeKind::ListMerge {
+        return Err(fail(owner, "`needs_trust` needs a list-merge key"));
+    }
+    let mut named: Vec<&str> = Vec::new();
+    let mut lists = [Vec::new(), Vec::new()];
+    for (list, field) in lists.iter_mut().zip(["layers", "if_repository_supplied"]) {
+        if table.get(field).is_none() {
+            continue;
+        }
+        for name in distinct_strings(table, field, &owner)? {
+            let found = SCOPE_LAYERS
+                .iter()
+                .find(|(known, layer)| *known == name && *layer != SourceLayer::Managed);
+            let Some((_, layer)) = found else {
+                return Err(fail(
+                    owner,
+                    format!("`{name}` is not one of user, project, local"),
+                ));
+            };
+            if named.contains(&name) {
+                return Err(fail(owner, format!("`{name}` is listed twice")));
+            }
+            if let Scopes::Layers(allowed) = scopes
+                && !allowed.contains(layer)
+            {
+                return Err(fail(owner, format!("`{name}` is not in `scopes`")));
+            }
+            named.push(name);
+            list.push(*layer);
+        }
+    }
+    if named.is_empty() {
+        return Err(fail(owner, "`needs_trust` names no layer"));
+    }
+    let [layers, if_repository_supplied] = lists;
+    Ok(NeedsTrust {
+        layers,
+        if_repository_supplied,
+    })
 }
 
 /// A required, non-empty list of non-blank strings with no repeats.
@@ -2284,7 +2433,7 @@ mod tests {
     use super::*;
 
     const VALID: &str = r#"
-schema_version = 7
+schema_version = 8
 sequence = 7
 
 [[item]]
@@ -2419,7 +2568,7 @@ capabilities = ["inventory", "map"]
             &VALID.replace("sequence = 7", "sequence = \"seven\""),
             "sequence",
         );
-        rejects(&VALID.replace("schema_version = 7\n", ""), "schema_version");
+        rejects(&VALID.replace("schema_version = 8\n", ""), "schema_version");
     }
 
     #[test]
@@ -2429,15 +2578,15 @@ capabilities = ["inventory", "map"]
 
     #[test]
     fn items_must_be_tables() {
-        rejects("schema_version = 7\nsequence = 1\nitem = 3\n", "[[item]]");
+        rejects("schema_version = 8\nsequence = 1\nitem = 3\n", "[[item]]");
     }
 
     #[test]
     fn the_file_reports_its_version() {
         let file = KnowledgeFile::parse(VALID).expect("valid");
         assert_eq!(file.version().sequence(), 7);
-        assert_eq!(file.version().schema_version(), 7);
-        assert_eq!(file.version().to_string(), "knowledge v7 (schema 7)");
+        assert_eq!(file.version().schema_version(), 8);
+        assert_eq!(file.version().to_string(), "knowledge v7 (schema 8)");
     }
 
     #[test]
@@ -2460,7 +2609,7 @@ capabilities = ["inventory", "map"]
         assert!(lines.contains(&"demo 1.5.0: apply unsupported".to_string()));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("knowledge v7 (schema 7)")
+            Some("knowledge v7 (schema 8)")
         );
     }
 

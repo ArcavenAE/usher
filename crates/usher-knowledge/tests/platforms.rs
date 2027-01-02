@@ -8,7 +8,7 @@ const SOURCE: &str = r#"source = { path = "/etc/demo/managed.json", layer = "man
 fn file(source: &str) -> String {
     format!(
         r#"
-schema_version = 7
+schema_version = 8
 sequence = 9
 
 [[item]]

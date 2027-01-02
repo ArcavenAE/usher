@@ -42,7 +42,7 @@ development_status:
   1-4-signed-harness-knowledge-updates-without-a-client-release: done
   1-5-claude-code-settings-inventory: done  # usher#27 #28 #29 #31 #32 #35
   1-6-claude-code-settings-in-effect-with-provenance: done  # usher#36 #37 #38 #39
-  1-7-declared-but-not-in-effect-and-folder-trust-for-claude-code: in-progress
+  1-7-declared-but-not-in-effect-and-folder-trust-for-claude-code: done
   1-8-instruction-skill-and-agent-files-as-metadata: backlog
   1-9-every-launch-directory-with-consent-for-discovery: backlog
   1-10-codex-map-through-its-own-resolved-view: backlog

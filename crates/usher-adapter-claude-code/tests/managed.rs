@@ -73,7 +73,7 @@ fn fixture() -> KnowledgeFile {
 fn fixture_with(extra: &str) -> KnowledgeFile {
     let text = format!(
         r#"
-schema_version = 7
+schema_version = 8
 sequence = 99
 {}{}{}{}{}{}{}
 [[item]]

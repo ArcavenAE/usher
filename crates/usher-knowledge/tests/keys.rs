@@ -5,7 +5,7 @@
 use usher_knowledge::{Class, KnowledgeFile, Layer};
 
 const FILE: &str = r#"
-schema_version = 7
+schema_version = 8
 sequence = 9
 
 [[item]]
@@ -32,8 +32,8 @@ fn rejects(text: &str, needles: &[&str]) {
 
 #[test]
 fn a_keys_item_parses_with_its_key_names_in_file_order() {
-    let file = KnowledgeFile::parse(FILE).expect("a valid schema 7 file");
-    assert_eq!(file.version().schema_version(), 7);
+    let file = KnowledgeFile::parse(FILE).expect("a valid schema 8 file");
+    assert_eq!(file.version().schema_version(), 8);
     let item = &file.items()[0];
     assert_eq!(item.class(), Class::Keys);
     assert_eq!(item.layer(), Layer::Fast);
@@ -43,10 +43,10 @@ fn a_keys_item_parses_with_its_key_names_in_file_order() {
 
 #[test]
 fn schema_two_is_refused_and_schema_seven_is_read() {
-    let two = FILE.replace("schema_version = 7", "schema_version = 2");
-    rejects(&two, &["schema 2 is not supported", "reads schema 7"]);
-    KnowledgeFile::parse("schema_version = 7\nsequence = 1\n")
-        .expect("schema 7 with no items is valid");
+    let two = FILE.replace("schema_version = 8", "schema_version = 2");
+    rejects(&two, &["schema 2 is not supported", "reads schema 8"]);
+    KnowledgeFile::parse("schema_version = 8\nsequence = 1\n")
+        .expect("schema 8 with no items is valid");
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn only_a_keys_item_may_carry_a_keys_list() {
 #[test]
 fn the_embedded_seed_names_the_claude_code_managed_control_keys() {
     let file = KnowledgeFile::embedded().expect("the embedded file parses");
-    assert_eq!(file.version().schema_version(), 7);
+    assert_eq!(file.version().schema_version(), 8);
     let item = file
         .items()
         .iter()

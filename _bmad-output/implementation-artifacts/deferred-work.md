@@ -109,10 +109,10 @@
   summary: Story 1.7 does not report OTEL settings in a project or local file as declared and not in effect. Harness knowledge has no OTEL item, and the ruled list of settings keys is unchanged.
   evidence: left out of Story 1.7 on 2027-01-02.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
-  summary: deferred on 2027-01-02. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. The page says trusting a parent folder does not count for allow rules or additional directories, so a parent's record does not cover them. It also says trust accepted in the home directory is held for the session only and not written, so a missing record there does not show that trust was never accepted.
+  summary: deferred on 2027-01-02. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. The page says trusting a parent folder does not count for allow rules or additional directories, so a parent's record does not cover them. It also says trust accepted in the home directory is held for the session only and not written, so a missing record there does not show that trust was never accepted. Done on 2027-01-02: harness knowledge names the layers of `permissions.allow` that wait for trust, and the map reports them from the trust record. `additionalDirectories` is still not a listed key.
   evidence: <https://code.claude.com/docs/en/permissions>, "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. `allow` and `additionalDirectories` in the committed project file wait for trust, `deny` and `ask` still apply; whole project layers are not skipped.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
-  summary: a value Claude Code does not know, or of the wrong type, in a higher file reads in effect and shadows a good value below, for `permissions.defaultMode` as for other scalar keys. Harness knowledge states no valid values per key.
+  summary: a value Claude Code does not know, or of the wrong type, in a higher file reads in effect and shadows a good value below, for `permissions.defaultMode` as for other scalar keys. Harness knowledge states no valid values per key. Done on 2027-01-02 for the keys with a closed list (`permissions.defaultMode`, `managedSourcesBehavior`).
   evidence: the Claude Code map matches only the values knowledge says a layer ignores, and ranks every other value as it stands.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: `auto` or `bypassPermissions` in the user file reads in effect also when the key that disables that mode is set (`disableAutoMode`, also accepted as `permissions.disableAutoMode`, or `permissions.disableBypassPermissionsMode`). The map does not read those keys.
@@ -120,3 +120,27 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: a settings file in a folder usher may not enter is listed under `not_checked`, which the map does not read, so the layer below reads in effect.
   evidence: the Claude Code source listing names such a file in `not_checked` and leaves it out of `sources`; the map reads only `sources`.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. A value of the wrong type for a key with no list of valid values is not detected, so the other keys of that file read as decided although Claude Code may skip the whole file.
+  evidence: <https://code.claude.com/docs/en/settings#fix-a-broken-settings-file>, read 2027-01-02. The example of a `-p` run drops the whole file for a number given as a string.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Outside a repository Claude Code keys folder trust on the directory it was started from, and that trust covers the subdirectories apart from a nested repository. usher does not read that record, so the project and local `permissions.allow` rows there read not decided also where Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. In the configuration home (the home directory, or a directory whose `.claude` is set as `CLAUDE_CONFIG_DIR`, except where that directory is inside a git repository and the local settings are kept at the repository root) the local file's allow rules need no trust. usher does not recognise that place, so without a trusted record, or at the home directory, those rows read not decided although Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#when-your-local-settings-file-needs-trust>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. With several managed sources, usher picks the one that counts by its key names, so a source whose policy keys are all `null` still wins over the one below it.
+  evidence: <https://code.claude.com/docs/en/managed-settings#when-an-admin-document-counts-as-present> ("It sets any policy key to a value other than `null`"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. An entry of the wrong type inside a permission list, such as `null`, reads in effect.
+  evidence: <https://code.claude.com/docs/en/managed-settings#find-entries-claude-code-dropped> ("first skips each individual entry it can repair, such as one invalid permission rule"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Claude Code keys the trust of a git worktree on the main checkout's root. usher does not look up the main checkout's trust, so allow rules in a worktree read not decided also where Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust> ("In a worktree, it uses the main checkout's root"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. While a managed `deny` or `ask` list cannot be read at all, Claude Code withholds `allow` and `additionalDirectories`. usher still reads those `allow` entries in effect.
+  evidence: <https://code.claude.com/docs/en/managed-settings#keys-that-fail-closed>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Most `env` values wait for folder trust too. usher does not apply that to `env.CLAUDE_CODE_AUTO_MODE_SERVER`.
+  evidence: <https://code.claude.com/docs/en/settings#a-committed-key-doesn%E2%80%99t-reach-teammates> ("The key waits for trust"), read 2027-01-02.

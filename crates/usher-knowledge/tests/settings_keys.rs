@@ -10,7 +10,7 @@
 use usher_knowledge::{Class, KnowledgeFile, Layer, MergeKind, ReferenceKind, Scopes, SourceLayer};
 
 const FILE: &str = r#"
-schema_version = 7
+schema_version = 8
 sequence = 12
 
 [[item]]
@@ -106,9 +106,9 @@ fn accepts(text: &str) {
 }
 
 #[test]
-fn a_schema_7_file_carries_settings_keys_with_merge_kind_sensitivity_and_override() {
-    let file = KnowledgeFile::parse(FILE).expect("a valid schema 7 file");
-    assert_eq!(file.version().schema_version(), 7);
+fn a_schema_8_file_carries_settings_keys_with_merge_kind_sensitivity_and_override() {
+    let file = KnowledgeFile::parse(FILE).expect("a valid schema 8 file");
+    assert_eq!(file.version().schema_version(), 8);
     let items = file.items();
     assert_eq!(items.len(), 6);
     let model = &items[1];
@@ -143,7 +143,7 @@ fn a_schema_7_file_carries_settings_keys_with_merge_kind_sensitivity_and_overrid
 
 #[test]
 fn a_layers_item_carries_the_cross_layer_stack_highest_first() {
-    let file = KnowledgeFile::parse(FILE).expect("a valid schema 7 file");
+    let file = KnowledgeFile::parse(FILE).expect("a valid schema 8 file");
     let stack = &file.items()[0];
     assert_eq!(stack.class(), Class::Layers);
     assert_eq!(
@@ -156,14 +156,14 @@ fn a_layers_item_carries_the_cross_layer_stack_highest_first() {
 #[test]
 fn a_schema_4_file_is_refused_naming_both_schemas() {
     rejects(
-        &with("schema_version = 7", "schema_version = 4"),
-        &["schema 4", "schema 7"],
+        &with("schema_version = 8", "schema_version = 4"),
+        &["schema 4", "schema 8"],
     );
 }
 
 #[test]
 fn the_embedded_file_parses_with_literal_key_paths_only() {
-    let file = KnowledgeFile::embedded().expect("the seed parses under schema 7");
+    let file = KnowledgeFile::embedded().expect("the seed parses under schema 8");
     for item in file.items() {
         if let Some(fact) = item.settings_key() {
             assert!(!fact.key().contains('*'), "{}", item.id());
@@ -178,7 +178,7 @@ fn the_embedded_file_parses_with_literal_key_paths_only() {
 }
 
 /// A control, not a red for new code: the class-to-layer mapping is the existing layer
-/// check, so once schema 7 is accepted this passes against the stub too.
+/// check, so once schema 8 is accepted this passes against the stub too.
 #[test]
 fn a_settings_key_item_of_the_slow_layer_is_refused_control() {
     let text = with(
@@ -254,7 +254,7 @@ fn key_merge_and_sensitive_must_be_named_and_known() {
 }
 
 /// A settings key is a literal path: a name, or names joined by single dots. No `*`
-/// appears anywhere in schema 7, so a child the seed does not list is never matched by
+/// appears anywhere in schema 8, so a child the seed does not list is never matched by
 /// a pattern. The seat key-path wildcard rule is separate.
 #[test]
 fn a_key_path_is_names_joined_by_dots_and_no_star_appears() {
@@ -854,31 +854,25 @@ fn auto_mode_items_carry_the_defaults_rule() {
 
 // ---- I-673 U1: schema 6 and the invariants of the three marks ----
 
-fn schema7(old: &str, new: &str) -> String {
+fn schema8(old: &str, new: &str) -> String {
     with(old, new)
-}
-
-#[test]
-fn the_embedded_file_is_schema_7() {
-    let file = KnowledgeFile::embedded().expect("the embedded file");
-    assert_eq!(file.version().schema_version(), 7);
 }
 
 #[test]
 fn a_schema_6_file_is_refused_naming_both_schemas() {
     rejects(
-        &with("schema_version = 7", "schema_version = 6"),
-        &["schema 6", "schema 7"],
+        &with("schema_version = 8", "schema_version = 6"),
+        &["schema 6", "schema 8"],
     );
 }
 
 #[test]
 fn the_three_marks_load_on_a_list_key_and_read_back() {
-    let text = schema7(
+    let text = schema8(
         ALLOW,
         r#"settings_key = { key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"], profile_ownable = true, defaults_rule = true }"#,
     );
-    let file = KnowledgeFile::parse(&text).expect("a schema 7 file with the marks");
+    let file = KnowledgeFile::parse(&text).expect("a schema 8 file with the marks");
     let fact = file
         .items()
         .iter()
@@ -896,7 +890,7 @@ fn the_three_marks_load_on_a_list_key_and_read_back() {
     assert!(
         !plain.profile_ownable() && !plain.defaults_rule() && plain.readable_reason().is_none()
     );
-    accepts(&schema7(
+    accepts(&schema8(
         ALLOW,
         r#"settings_key = { key = "env.DEMO_TOKEN", merge = "scalar", sensitive = true, scopes = ["any"] }"#,
     ));
@@ -904,7 +898,7 @@ fn the_three_marks_load_on_a_list_key_and_read_back() {
 
 #[test]
 fn a_readable_env_child_loads_with_its_reason() {
-    let text = schema7(
+    let text = schema8(
         ALLOW,
         r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = false, scopes = ["any"], readable_reason = "compared to 1, never stored" }"#,
     );
@@ -921,7 +915,7 @@ fn a_readable_env_child_loads_with_its_reason() {
 #[test]
 fn defaults_rule_on_a_key_that_is_not_list_merge_is_refused() {
     rejects(
-        &schema7(
+        &schema8(
             MODEL,
             r#"settings_key = { key = "model", merge = "scalar", sensitive = false, scopes = ["any"], defaults_rule = true }"#,
         ),
@@ -932,7 +926,7 @@ fn defaults_rule_on_a_key_that_is_not_list_merge_is_refused() {
 #[test]
 fn profile_ownable_on_a_key_that_is_not_list_merge_is_refused() {
     rejects(
-        &schema7(
+        &schema8(
             MODEL,
             r#"settings_key = { key = "model", merge = "scalar", sensitive = false, scopes = ["any"], profile_ownable = true }"#,
         ),
@@ -943,7 +937,7 @@ fn profile_ownable_on_a_key_that_is_not_list_merge_is_refused() {
 #[test]
 fn readable_reason_on_a_sensitive_key_is_refused() {
     rejects(
-        &schema7(
+        &schema8(
             ALLOW,
             r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = true, scopes = ["any"], readable_reason = "why" }"#,
         ),
@@ -954,7 +948,7 @@ fn readable_reason_on_a_sensitive_key_is_refused() {
 #[test]
 fn an_env_child_that_is_not_sensitive_needs_a_reason() {
     rejects(
-        &schema7(
+        &schema8(
             ALLOW,
             r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = false, scopes = ["any"] }"#,
         ),
@@ -965,7 +959,7 @@ fn an_env_child_that_is_not_sensitive_needs_a_reason() {
 /// The allow item with one more field in its `settings_key` table.
 fn allow_with(extra: &str) -> String {
     let body = ALLOW.strip_suffix(" }").expect("an inline table");
-    schema7(ALLOW, &format!("{body}, {extra} }}"))
+    schema8(ALLOW, &format!("{body}, {extra} }}"))
 }
 
 #[test]
@@ -1244,4 +1238,77 @@ fn a_repeat_that_is_not_next_to_its_first_is_still_refused() {
     ] {
         refused(&model_ignoring(entry), "demo.key-mode", "listed twice");
     }
+}
+
+// ---- schema 8: listed values and keys that wait for folder trust ------------------------
+
+/// FILE at schema 8, with `extra` added to the model or the allow item.
+fn at_8(item: &str, extra: &str) -> String {
+    let (old, head) = match item {
+        "model" => (
+            MODEL,
+            r#"key = "model", merge = "scalar", sensitive = false, scopes = ["any"]"#,
+        ),
+        _ => (
+            ALLOW,
+            r#"key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"]"#,
+        ),
+    };
+    with(old, &format!("settings_key = {{ {head}, {extra} }}"))
+        .replace("schema_version = 7", "schema_version = 8")
+}
+
+#[test]
+fn the_new_fields_load_at_schema_8() {
+    accepts(&at_8(
+        "model",
+        r#"valid_values = ["a", "b"], managed_invalid_reads_as = "a""#,
+    ));
+    accepts(&at_8(
+        "allow",
+        r#"needs_trust = { layers = ["project"], if_repository_supplied = ["local"] }"#,
+    ));
+}
+
+#[test]
+fn bad_listed_values_and_trust_layers_are_refused() {
+    for (item, extra, why) in [
+        ("allow", r#"valid_values = ["a"]"#, "needs a scalar key"),
+        ("model", "valid_values = []", "non-empty list"),
+        ("model", r#"valid_values = ["a", "a"]"#, "listed twice"),
+        (
+            "model",
+            r#"managed_invalid_reads_as = "a""#,
+            "needs `valid_values`",
+        ),
+        (
+            "model",
+            r#"valid_values = ["a"], managed_invalid_reads_as = "b""#,
+            "is not in `valid_values`",
+        ),
+        (
+            "allow",
+            r#"needs_trust = { layers = ["managed"] }"#,
+            "is not one of user, project, local",
+        ),
+        ("allow", "needs_trust = {}", "names no layer"),
+        (
+            "allow",
+            r#"needs_trust = { layers = ["local"], if_repository_supplied = ["local"] }"#,
+            "listed twice",
+        ),
+    ] {
+        rejects(&at_8(item, extra), &["settings_key", why]);
+    }
+}
+
+#[test]
+fn the_embedded_file_is_schema_8_and_a_schema_7_file_is_refused() {
+    let file = KnowledgeFile::embedded().expect("the embedded file");
+    assert_eq!(file.version().schema_version(), 8);
+    assert_eq!(file.version().sequence(), 10);
+    rejects(
+        &with("schema_version = 8", "schema_version = 7"),
+        &["schema 7", "schema 8"],
+    );
 }

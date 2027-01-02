@@ -21,7 +21,7 @@ const VERSION: &str = "2.1.317";
 /// A small knowledge file: the three always-read layers, a stack, one plain key and one
 /// sensitive key that only the user layer may set.
 const FIXTURE: &str = r#"
-schema_version = 7
+schema_version = 8
 sequence = 30
 
 [[item]]
@@ -373,6 +373,7 @@ fn a_list_key_keeps_every_entry_with_its_layer_file_and_position() {
         &rig.project_file(),
         r#"{"permissions": {"allow": ["Edit(b)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let map = rig.seed_map(&[]);
     let rows = readings(&map, "permissions.allow");
     let shape: Vec<(&str, Option<u32>, ReadingStatus)> = rows
@@ -407,6 +408,7 @@ fn a_duplicate_list_entry_in_a_lower_layer_stays_in_effect_and_says_it_is_also_s
         &rig.local_file(),
         r#"{"permissions": {"allow": ["Bash(ls)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let map = rig.seed_map(&[]);
     let local = reading(&map, "permissions.allow", "local");
     let user = reading(&map, "permissions.allow", "user");
@@ -1506,6 +1508,7 @@ fn two_local_files_decide_a_scalar_by_the_root_and_keep_both_lists() {
         &start.join(".claude/settings.local.json"),
         r#"{"model": "start-model", "permissions": {"allow": ["Bash(start)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let adapter = rig.adapter(KnowledgeFile::embedded().expect("embedded"));
     let context = rig.context_in(&start, Some(VERSION), &[]);
     let listing = rig.listing(&adapter, &context);
@@ -2397,7 +2400,8 @@ settings_key = { key = "fx.own", merge = "own-rule", sensitive = false, scopes =
     assert_eq!(user.status, ReadingStatus::NotDecided, "{user:?}");
 }
 
-/// Pins exact matching. usher does not judge whether a value is one Claude Code knows.
+/// An ignored value is matched as written; a near miss is not that value, and it is not a
+/// listed value either.
 #[test]
 fn an_ignored_value_is_matched_exactly() {
     for value in ["Auto", "automatic"] {
@@ -2406,8 +2410,8 @@ fn an_ignored_value_is_matched_exactly() {
             &rig,
             &[(rig.user_file(), "plan"), (rig.project_file(), value)],
         );
-        assert_status(&map, "project", ReadingStatus::InEffect);
-        assert_shadowed(&map, "user", "project", &rig.project_file());
+        assert_unlisted(&map, "project");
+        assert_status(&map, "user", ReadingStatus::InEffect);
     }
 }
 
@@ -2470,4 +2474,692 @@ fn an_unreadable_starting_local_file_does_not_block_the_root_value() {
     let (map, root_file, _) = two_local_mode_map(&mode("plan"), "{");
     let root = row_from(&map, &root_file);
     assert_eq!(root.status, ReadingStatus::InEffect, "{root:?}");
+}
+
+// ---- allow rules that wait for folder trust ---------------------------------------------
+
+const ALLOW: &str = "permissions.allow";
+const ALLOW_ITEM: &str = "claude-code.key-permissions-allow";
+const MODE_ITEM: &str = "claude-code.key-permissions-defaultmode";
+const NO_GIT: &str = "the local file's rules wait for folder trust, or for a git check that \
+                      usher does not run";
+
+fn allow(rules: &[&str]) -> String {
+    serde_json::json!({"permissions": {"allow": rules}}).to_string()
+}
+
+fn record_trust(rig: &Rig, root: &Path, accepted: bool) {
+    let root = root.display().to_string();
+    rig.write(
+        &rig.home().join(".claude.json"),
+        &serde_json::json!({"projects": {root: {"hasTrustDialogAccepted": accepted}}}).to_string(),
+    );
+}
+
+/// Every reading of `key` from one file, as (status, note).
+fn from_file<'a>(
+    map: &'a SettingsMap,
+    key: &str,
+    file: &Path,
+) -> Vec<(ReadingStatus, Option<&'a str>)> {
+    readings(map, key)
+        .into_iter()
+        .filter(|r| r.source_path == file)
+        .map(|r| (r.status, r.note.as_deref()))
+        .collect()
+}
+
+/// The seeded map of a context the caller has changed.
+fn map_in(rig: &Rig, context: &LaunchContext) -> SettingsMap {
+    let adapter = rig.adapter(KnowledgeFile::embedded().expect("embedded"));
+    let listing = rig.listing(&adapter, context);
+    adapter.map_settings(&listing, context).expect("a map")
+}
+
+#[test]
+fn project_allow_rules_of_an_untrusted_folder_are_not_applied_and_deny_and_ask_are() {
+    let rig = Rig::new();
+    let file = rig.write(
+        &rig.project_file(),
+        r#"{"permissions": {"allow": ["Read", "Edit"], "deny": ["WebFetch"], "ask": ["Bash"]}}"#,
+    );
+    record_trust(&rig, &rig.repo, false);
+    let map = rig.seed_map(&[]);
+    let note =
+        format!("not applied from project: the folder is not trusted; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&map, ALLOW, &file),
+        vec![(ReadingStatus::Unread, Some(note.as_str())); 2]
+    );
+    for key in ["permissions.deny", "permissions.ask"] {
+        assert_eq!(
+            from_file(&map, key, &file),
+            vec![(ReadingStatus::InEffect, None)],
+            "{key}"
+        );
+    }
+    record_trust(&rig, &rig.repo, true);
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::InEffect, None); 2]
+    );
+}
+
+#[test]
+fn project_allow_rules_are_not_decided_when_trust_is_not_known() {
+    for (state, reason) in [
+        (None, "the trust record was not checked"),
+        (Some("{oops"), "the trust record was not checked"),
+        (
+            Some(r#"{"projects":{}}"#),
+            "no trust record for this repository root",
+        ),
+    ] {
+        let rig = Rig::new();
+        let file = rig.write(&rig.project_file(), &allow(&["Read"]));
+        if let Some(state) = state {
+            rig.write(&rig.home().join(".claude.json"), state);
+        }
+        let note = format!("waits for folder trust: {reason}; knowledge item {ALLOW_ITEM}");
+        assert_eq!(
+            from_file(&rig.seed_map(&[]), ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))],
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn project_allow_rules_are_not_decided_outside_a_repository_and_at_the_home_directory() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.project_file(), &allow(&["Read"]));
+    record_trust(&rig, &rig.home(), false);
+    for (repo, reason) in [
+        (None, "usher does not look up trust outside a repository"),
+        (
+            Some(rig.home()),
+            "the repository root is the home directory",
+        ),
+    ] {
+        let mut context = rig.context(&[]);
+        context.repo = repo;
+        let note = format!("waits for folder trust: {reason}; knowledge item {ALLOW_ITEM}");
+        assert_eq!(
+            from_file(&map_in(&rig, &context), ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))],
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn allow_rules_of_both_local_files_wait_for_trust_in_either_order() {
+    for (broken_root, broken_start) in [(false, false), (true, false), (false, true)] {
+        let rig = Rig::new();
+        let start_dir = rig.repo.join("pkg");
+        let text = |broken: bool| {
+            if broken {
+                "{".to_string()
+            } else {
+                allow(&["Read"])
+            }
+        };
+        let root = rig.write(&rig.local_file(), &text(broken_root));
+        let start = rig.write(
+            &start_dir.join(".claude/settings.local.json"),
+            &text(broken_start),
+        );
+        record_trust(&rig, &rig.repo, false);
+        let context = rig.context_in(&start_dir, Some(VERSION), &[]);
+        let map = map_in(&rig, &context);
+        let note = format!("the folder is not trusted; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+        for (file, broken) in [(&root, broken_root), (&start, broken_start)] {
+            let want = if broken {
+                Vec::new()
+            } else {
+                vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+            };
+            assert_eq!(from_file(&map, ALLOW, file), want, "{}", file.display());
+        }
+    }
+}
+
+#[test]
+fn local_allow_rules_apply_only_when_the_record_says_trusted() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.local_file(), &allow(&["Read"]));
+    rig.write(&rig.home().join(".claude.json"), r#"{"projects":{}}"#);
+    let note =
+        format!("no trust record for this repository root; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+    record_trust(&rig, &rig.repo, true);
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+}
+
+#[test]
+fn an_allow_rule_that_is_not_applied_does_not_mark_a_lower_one_as_also_set() {
+    let rig = Rig::new();
+    let project = rig.write(&rig.project_file(), &allow(&["Read"]));
+    let user = rig.write(&rig.user_file(), &allow(&["Read"]));
+    record_trust(&rig, &rig.repo, false);
+    let map = rig.seed_map(&[]);
+    assert_eq!(
+        from_file(&map, ALLOW, &user),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    assert_eq!(from_file(&map, ALLOW, &project)[0].0, ReadingStatus::Unread);
+}
+
+// ---- a value that is not one of the listed values ---------------------------------------
+
+/// The rig's fixture knowledge plus one item, at the schema that holds the new fields.
+fn with_item(item: &str) -> Option<KnowledgeFile> {
+    let text = format!("{FIXTURE}\n{item}").replace("schema_version = 7", "schema_version = 8");
+    KnowledgeFile::parse(&text).ok()
+}
+
+#[track_caller]
+fn assert_unlisted(map: &SettingsMap, layer: &str) {
+    let row = reading(map, MODE, layer);
+    assert_eq!(row.status, ReadingStatus::Unread, "{layer}: {row:?}");
+    assert_eq!(
+        row.note.as_deref(),
+        Some(
+            format!("not a listed value; not applied from {layer}; knowledge item {MODE_ITEM}")
+                .as_str()
+        ),
+        "{row:?}"
+    );
+}
+
+/// The note on a row that a file with an unlisted value leaves open.
+fn skipped(layer: &str) -> String {
+    format!(
+        "the {layer} file holds a value not listed for {MODE}; Claude Code skips the file or that entry"
+    )
+}
+
+fn mode_and_more(mode: &str, model: &str, rule: &str) -> String {
+    serde_json::json!({
+        "model": model,
+        "permissions": {"defaultMode": mode, "deny": [rule]},
+    })
+    .to_string()
+}
+
+#[test]
+fn an_unlisted_project_value_leaves_the_rest_of_that_file_not_decided() {
+    let rig = Rig::new();
+    let project = rig.write(&rig.project_file(), &mode_and_more("bogus", "p", "A"));
+    let user = rig.write(&rig.user_file(), &mode_and_more("plan", "u", "B"));
+    let map = rig.seed_map(&[]);
+    assert_unlisted(&map, "project");
+    assert_eq!(
+        from_file(&map, MODE, &user),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    let note = skipped("project");
+    for (key, file) in [
+        ("model", &project),
+        ("model", &user),
+        ("permissions.deny", &project),
+    ] {
+        assert_eq!(
+            from_file(&map, key, file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))],
+            "{key} {}",
+            file.display()
+        );
+    }
+    assert_eq!(
+        from_file(&map, "permissions.deny", &user),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+}
+
+#[test]
+fn an_unlisted_user_value_leaves_a_higher_winner_in_effect() {
+    let rig = Rig::new();
+    let project = rig.write(&rig.project_file(), &mode_and_more("plan", "p", "A"));
+    let user = rig.write(&rig.user_file(), &mode_and_more("bogus", "u", "B"));
+    let map = rig.seed_map(&[]);
+    assert_unlisted(&map, "user");
+    assert_eq!(
+        from_file(&map, MODE, &project),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    assert_eq!(
+        from_file(&map, "model", &project),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    assert_eq!(
+        from_file(&map, "model", &user)[0].0,
+        ReadingStatus::Shadowed
+    );
+    let note = skipped("user");
+    assert_eq!(
+        from_file(&map, "permissions.deny", &user),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+}
+
+#[test]
+fn an_unlisted_value_in_either_local_file_touches_that_file_only() {
+    for bad_is_root in [true, false] {
+        let good = mode_and_more("plan", "g", "G");
+        let bad = mode_and_more("bogus", "b", "B");
+        let (root_text, start_text) = if bad_is_root {
+            (&bad, &good)
+        } else {
+            (&good, &bad)
+        };
+        let (map, root, start) = two_local_mode_map(root_text, start_text);
+        let (bad_file, good_file) = if bad_is_root {
+            (&root, &start)
+        } else {
+            (&start, &root)
+        };
+        assert_eq!(row_from(&map, bad_file).status, ReadingStatus::Unread);
+        assert_eq!(row_from(&map, good_file).status, ReadingStatus::InEffect);
+        let note = skipped("local");
+        assert_eq!(
+            from_file(&map, "permissions.deny", bad_file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+        );
+        assert_eq!(
+            from_file(&map, "permissions.deny", good_file),
+            vec![(ReadingStatus::InEffect, None)]
+        );
+        // The root's model wins when it is the good one; else it is open, and so is the one below.
+        let want = if bad_is_root {
+            [ReadingStatus::NotDecided, ReadingStatus::NotDecided]
+        } else {
+            [ReadingStatus::InEffect, ReadingStatus::Shadowed]
+        };
+        assert_eq!(
+            [&root, &start].map(|file| from_file(&map, "model", file)[0].0),
+            want,
+            "bad is root: {bad_is_root}"
+        );
+    }
+}
+
+#[test]
+fn a_value_of_another_type_is_not_listed_and_every_listed_value_is() {
+    for value in ["5", "true", "null", "{}", "[\"plan\"]", "\"Plan\"", "\"\""] {
+        let rig = Rig::new();
+        rig.write(
+            &rig.project_file(),
+            &format!(r#"{{"permissions": {{"defaultMode": {value}}}}}"#),
+        );
+        let map = mode_map(&rig, &[(rig.user_file(), "manual")]);
+        assert_unlisted(&map, "project");
+        assert_status(&map, "user", ReadingStatus::InEffect);
+    }
+    for value in ["default", "acceptEdits", "plan", "dontAsk", "manual"] {
+        let rig = Rig::new();
+        let map = mode_map(&rig, &[(rig.project_file(), value)]);
+        assert_status(&map, "project", ReadingStatus::InEffect);
+    }
+}
+
+#[test]
+fn an_unlisted_value_under_an_unreadable_file_is_still_not_applied() {
+    let rig = Rig::new();
+    rig.write(&rig.local_file(), "{");
+    let map = mode_map(
+        &rig,
+        &[(rig.project_file(), "bogus"), (rig.user_file(), "plan")],
+    );
+    assert_unlisted(&map, "project");
+    assert_eq!(
+        reading(&map, MODE, "user").note.as_deref(),
+        Some("local file could not be read")
+    );
+}
+
+#[test]
+fn an_unlisted_managed_default_mode_reads_as_default_and_shadows_the_rest() {
+    let rig = Rig::new();
+    let managed = rig.write(&managed_file(&rig), &mode_and_more("bogus", "m", "M"));
+    let map = mode_map(
+        &rig,
+        &[(rig.local_file(), "plan"), (rig.user_file(), "acceptEdits")],
+    );
+    let row = reading(&map, MODE, "managed");
+    assert_eq!(row.status, ReadingStatus::Unread, "{row:?}");
+    assert_eq!(
+        row.note.as_deref(),
+        Some(format!("not a listed value; reads as default; knowledge item {MODE_ITEM}").as_str())
+    );
+    let note = format!(
+        "shadowed by managed ({}): its value is not listed and reads as default",
+        managed.display()
+    );
+    for layer in ["local", "user"] {
+        let row = reading(&map, MODE, layer);
+        assert_eq!(row.status, ReadingStatus::Shadowed, "{row:?}");
+        assert_eq!(row.note.as_deref(), Some(note.as_str()));
+    }
+    for key in ["model", "permissions.deny"] {
+        assert_eq!(
+            from_file(&map, key, &managed),
+            vec![(ReadingStatus::InEffect, None)],
+            "managed keeps the rest of its file: {key}"
+        );
+    }
+}
+
+#[test]
+fn an_unlisted_managed_sources_behavior_is_dropped() {
+    let key = "managedSourcesBehavior";
+    let rig = Rig::new();
+    let managed = rig.write(
+        &managed_file(&rig),
+        r#"{"managedSourcesBehavior": "both", "model": "m"}"#,
+    );
+    let map = rig.seed_map(&[]);
+    assert_eq!(
+        from_file(&map, key, &managed),
+        vec![(
+            ReadingStatus::Unread,
+            Some(
+                "not a listed value; not applied from managed; knowledge item claude-code.key-managedsourcesbehavior"
+            )
+        )]
+    );
+    assert_eq!(
+        from_file(&map, "model", &managed),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    for value in ["first-wins", "merge"] {
+        rig.write(
+            &managed_file(&rig),
+            &format!(r#"{{"managedSourcesBehavior": "{value}", "model": "m"}}"#),
+        );
+        assert_eq!(
+            from_file(&rig.seed_map(&[]), key, &managed),
+            vec![(ReadingStatus::InEffect, None)]
+        );
+    }
+}
+
+#[test]
+fn trust_and_listed_values_come_from_knowledge() {
+    let knowledge = with_item(
+        r#"[[item]]
+id = "claude-code.fx-gated"
+harness = "claude-code"
+layer = "fast"
+class = "settings-keys"
+versions = ">=2.1.317, <3.0.0"
+summary = "A list that waits for trust."
+reference = { kind = "vendor-docs", locator = "https://example.test/docs/gated" }
+last_verified = 2026-11-20
+settings_key = { key = "fx.gated", merge = "list-merge", sensitive = false, scopes = ["any"], needs_trust = { layers = ["user"] } }
+
+[[item]]
+id = "claude-code.fx-closed"
+harness = "claude-code"
+layer = "fast"
+class = "settings-keys"
+versions = ">=2.1.317, <3.0.0"
+summary = "A scalar with listed values."
+reference = { kind = "vendor-docs", locator = "https://example.test/docs/closed" }
+last_verified = 2026-11-20
+settings_key = { key = "fx.closed", merge = "scalar", sensitive = false, scopes = ["any"], valid_values = ["on", "off"] }
+"#,
+    );
+    assert!(knowledge.is_some(), "knowledge with the new fields loads");
+    let Some(knowledge) = knowledge else { return };
+    let rig = Rig::new();
+    let user = rig.write(
+        &rig.user_file(),
+        r#"{"fx": {"gated": ["a"], "closed": "maybe"}}"#,
+    );
+    let adapter = rig.adapter(knowledge);
+    let context = rig.context(&[]);
+    let listing = rig.listing(&adapter, &context);
+    let map = adapter.map_settings(&listing, &context).expect("a map");
+    assert_eq!(
+        from_file(&map, "fx.gated", &user)[0].0,
+        ReadingStatus::NotDecided
+    );
+    assert_eq!(
+        from_file(&map, "fx.closed", &user)[0].0,
+        ReadingStatus::Unread
+    );
+}
+
+#[test]
+fn an_unlisted_value_and_folder_trust_in_one_project_file() {
+    let rig = Rig::new();
+    let file = rig.write(
+        &rig.project_file(),
+        r#"{"permissions": {"defaultMode": "bogus", "allow": ["Read"]}}"#,
+    );
+    record_trust(&rig, &rig.repo, true);
+    let note = skipped("project");
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+    record_trust(&rig, &rig.repo, false);
+    let note =
+        format!("not applied from project: the folder is not trusted; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::Unread, Some(note.as_str()))]
+    );
+}
+
+#[test]
+fn local_allow_rules_are_not_decided_when_trust_is_not_known() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.local_file(), &allow(&["Read"]));
+    for (repo, state, reason) in [
+        (
+            Some(rig.repo.clone()),
+            "{oops",
+            "the trust record was not checked",
+        ),
+        (
+            None,
+            r#"{"projects":{}}"#,
+            "usher does not look up trust outside a repository",
+        ),
+        (
+            Some(rig.home()),
+            r#"{"projects":{}}"#,
+            "the repository root is the home directory",
+        ),
+    ] {
+        rig.write(&rig.home().join(".claude.json"), state);
+        let mut context = rig.context(&[]);
+        context.repo = repo;
+        let note = format!("{reason}; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+        assert_eq!(
+            from_file(&map_in(&rig, &context), ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))],
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_true_record_for_the_home_directory_does_not_settle_trust() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.project_file(), &allow(&["Read"]));
+    record_trust(&rig, &rig.home(), true);
+    let mut context = rig.context(&[]);
+    context.repo = Some(rig.home());
+    let note = format!(
+        "waits for folder trust: the repository root is the home directory; knowledge item \
+         {ALLOW_ITEM}"
+    );
+    assert_eq!(
+        from_file(&map_in(&rig, &context), ALLOW, &file),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+    let local = rig.write(&rig.local_file(), &allow(&["Edit"]));
+    let note =
+        format!("the repository root is the home directory; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&map_in(&rig, &context), ALLOW, &local),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+}
+
+#[test]
+fn a_key_the_bad_file_does_not_set_is_still_decided_below_it() {
+    let rig = Rig::new();
+    let project = rig.write(&rig.project_file(), &mode("bogus"));
+    let user = rig.write(&rig.user_file(), r#"{"model": "u"}"#);
+    let map = rig.seed_map(&[]);
+    assert_unlisted(&map, "project");
+    assert_eq!(
+        from_file(&map, "model", &user),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    assert!(from_file(&map, "model", &project).is_empty());
+}
+
+#[test]
+fn auto_and_bypass_in_the_user_file_stay_listed_values() {
+    for value in ["auto", "bypassPermissions"] {
+        let rig = Rig::new();
+        let map = mode_map(
+            &rig,
+            &[(rig.user_file(), value), (rig.project_file(), "bogus")],
+        );
+        assert_unlisted(&map, "project");
+        assert_status(&map, "user", ReadingStatus::InEffect);
+    }
+}
+
+/// The managed settings page: a `null` removes the key. It is no entry, not an unlisted value.
+#[test]
+fn a_null_in_the_managed_file_is_no_entry() {
+    let rig = Rig::new();
+    let managed = rig.write(
+        &managed_file(&rig),
+        r#"{"model": null, "managedSourcesBehavior": null, "permissions": {"defaultMode": null}}"#,
+    );
+    let user = rig.write(&rig.user_file(), &mode_and_more("plan", "u", "B"));
+    let map = rig.seed_map(&[]);
+    for key in [MODE, "model"] {
+        assert_eq!(
+            from_file(&map, key, &user),
+            vec![(ReadingStatus::InEffect, None)],
+            "{key}"
+        );
+    }
+    for key in [MODE, "model", "managedSourcesBehavior"] {
+        assert!(from_file(&map, key, &managed).is_empty(), "{key}");
+    }
+}
+
+// ---- a git worktree keys trust on the main checkout -------------------------------------
+
+const WORKTREE: &str =
+    "the repository is a git worktree, and usher does not look up the main checkout's trust";
+const BAD_GIT: &str = "the .git file cannot be read or understood";
+
+/// Every allow row of the project and local files is not decided, with `reason`.
+#[track_caller]
+fn assert_waits(rig: &Rig, map: &SettingsMap, reason: &str) {
+    let project = format!("waits for folder trust: {reason}; knowledge item {ALLOW_ITEM}");
+    let local = format!("{reason}; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+    for (file, note) in [(rig.project_file(), project), (rig.local_file(), local)] {
+        assert_eq!(
+            from_file(map, ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+        );
+    }
+}
+
+fn rig_with_allow_rules() -> Rig {
+    let rig = Rig::new();
+    rig.write(&rig.project_file(), &allow(&["Read"]));
+    rig.write(&rig.local_file(), &allow(&["Edit"]));
+    rig
+}
+
+#[test]
+fn a_worktree_takes_no_trust_answer_from_its_own_path() {
+    for record in [None, Some(true), Some(false)] {
+        for relative in [false, true] {
+            let rig = rig_with_allow_rules();
+            let named = rig.home().join("work/main/.git/worktrees/repo");
+            rig.write(&named.join("commondir"), "../..\n");
+            let target = if relative {
+                "../main/.git/worktrees/repo".to_string()
+            } else {
+                named.display().to_string()
+            };
+            rig.write(&rig.repo.join(".git"), &format!("gitdir: {target}\n"));
+            if let Some(accepted) = record {
+                record_trust(&rig, &rig.repo, accepted);
+            }
+            let map = rig.seed_map(&[]);
+            assert_waits(&rig, &map, WORKTREE);
+            assert_eq!(
+                map.trust.map(|t| t.state),
+                Some(usher_core::TrustState::NotChecked),
+                "{record:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_git_file_that_is_not_understood_leaves_trust_not_decided() {
+    for text in ["nonsense", "gitdir: ", "gitdir: /nonexistent/usher/gitdir"] {
+        let rig = rig_with_allow_rules();
+        rig.write(&rig.repo.join(".git"), text);
+        record_trust(&rig, &rig.repo, true);
+        assert_waits(&rig, &rig.seed_map(&[]), BAD_GIT);
+    }
+}
+
+#[test]
+fn a_submodule_keeps_its_own_trust_record() {
+    let rig = rig_with_allow_rules();
+    fs::create_dir_all(rig.home().join("work/.git/modules/repo")).expect("dirs");
+    rig.write(&rig.repo.join(".git"), "gitdir: ../.git/modules/repo\n");
+    record_trust(&rig, &rig.repo, true);
+    let map = rig.seed_map(&[]);
+    for file in [rig.project_file(), rig.local_file()] {
+        assert_eq!(
+            from_file(&map, ALLOW, &file),
+            vec![(ReadingStatus::InEffect, None)]
+        );
+    }
+}
+
+#[test]
+fn an_unlisted_value_outside_its_scope_still_leaves_that_file_not_decided() {
+    for layer in ["user", "project", "local"] {
+        let rig = Rig::new();
+        let path = match layer {
+            "user" => rig.user_file(),
+            "project" => rig.project_file(),
+            _ => rig.local_file(),
+        };
+        let file = rig.write(&path, r#"{"managedSourcesBehavior": "both", "model": "m"}"#);
+        let note = format!(
+            "the {layer} file holds a value not listed for managedSourcesBehavior; Claude Code \
+             skips the file or that entry"
+        );
+        assert_eq!(
+            from_file(&rig.seed_map(&[]), "model", &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+        );
+    }
 }
