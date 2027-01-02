@@ -3001,6 +3001,13 @@ fn a_true_record_for_the_home_directory_does_not_settle_trust() {
         from_file(&map_in(&rig, &context), ALLOW, &file),
         vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
     );
+    let local = rig.write(&rig.local_file(), &allow(&["Edit"]));
+    let note =
+        format!("the repository root is the home directory; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&map_in(&rig, &context), ALLOW, &local),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
 }
 
 #[test]
