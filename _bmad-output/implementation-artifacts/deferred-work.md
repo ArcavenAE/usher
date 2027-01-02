@@ -135,3 +135,12 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: deferred on 2027-01-02. An entry of the wrong type inside a permission list, such as `null`, reads in effect.
   evidence: <https://code.claude.com/docs/en/managed-settings#find-entries-claude-code-dropped> ("first skips each individual entry it can repair, such as one invalid permission rule"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Claude Code keys the trust of a git worktree on the main checkout's root. usher does not look up the main checkout's trust, so allow rules in a worktree read not decided also where Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust> ("In a worktree, it uses the main checkout's root"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. While a managed `deny` or `ask` list cannot be read at all, Claude Code withholds `allow` and `additionalDirectories`. usher still reads those `allow` entries in effect.
+  evidence: <https://code.claude.com/docs/en/managed-settings#keys-that-fail-closed>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Most `env` values wait for folder trust too. usher does not apply that to `env.CLAUDE_CODE_AUTO_MODE_SERVER`.
+  evidence: <https://code.claude.com/docs/en/settings#a-value-you-set-is-ignored> and the settings page's "The key waits for trust", read 2027-01-02.
