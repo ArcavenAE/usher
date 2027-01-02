@@ -1,4 +1,4 @@
-//! Story 1.6, PR A: schema 7, the `settings-keys` class and the cross-layer stack.
+//! Story 1.6, PR A: schema 6, the `settings-keys` class and the cross-layer stack.
 //! A settings-key item names one key a harness reads, how it merges across layers, whether
 //! its value is never read, and the environment variable that overrides it. A `layers`
 //! item carries the vendor's cross-layer order, highest first, so precedence is data and
@@ -869,7 +869,7 @@ fn the_embedded_file_is_schema_7() {
 fn a_schema_6_file_is_refused_naming_both_schemas() {
     rejects(
         &with("schema_version = 7", "schema_version = 6"),
-        &["schema 7", "schema 7"],
+        &["schema 6", "schema 7"],
     );
 }
 
@@ -1176,4 +1176,63 @@ fn an_unknown_field_inside_ignored_values_is_refused() {
         "demo.key-mode",
         "instead",
     );
+}
+
+#[test]
+fn the_seed_puts_ignored_values_on_default_mode_and_on_no_other_key() {
+    let file = KnowledgeFile::embedded().expect("the embedded file");
+    let marked: Vec<&str> = file
+        .items()
+        .iter()
+        .filter_map(|i| i.settings_key())
+        .filter(|f| f.ignored_values().is_some())
+        .map(|f| f.key())
+        .collect();
+    assert_eq!(
+        marked,
+        ["permissions.defaultMode"],
+        "only defaultMode has values a layer ignores"
+    );
+}
+
+#[test]
+fn managed_and_user_can_be_ignoring_layers_too() {
+    let entry = r#"{ layers = ["managed", "user"], values = ["fast"] }"#;
+    assert_eq!(
+        ignored_of(&model_ignoring(entry), "model"),
+        Some((
+            vec![SourceLayer::Managed, SourceLayer::User],
+            vec!["fast".to_string()]
+        )),
+        "every named layer may ignore a value"
+    );
+}
+
+#[test]
+fn every_entry_of_an_ignored_values_list_is_checked_not_only_the_first() {
+    refused(
+        &model_ignoring(r#"{ layers = ["project"], values = ["fast", 1] }"#),
+        "demo.key-mode",
+        "non-empty string",
+    );
+    refused(
+        &model_ignoring(r#"{ layers = ["project", "any"], values = ["fast"] }"#),
+        "demo.key-mode",
+        "managed, user, project, local",
+    );
+    let scoped = with(
+        MODEL,
+        r#"settings_key = { key = "model", merge = "scalar", sensitive = false, scopes = ["user", "project"], ignored_values = { layers = ["project", "local"], values = ["fast"] } }"#,
+    );
+    refused(&scoped, "demo.key-mode", "not in `scopes`");
+}
+
+#[test]
+fn a_repeat_that_is_not_next_to_its_first_is_still_refused() {
+    for entry in [
+        r#"{ layers = ["project", "local", "project"], values = ["fast"] }"#,
+        r#"{ layers = ["project"], values = ["a", "b", "a"] }"#,
+    ] {
+        refused(&model_ignoring(entry), "demo.key-mode", "listed twice");
+    }
 }
