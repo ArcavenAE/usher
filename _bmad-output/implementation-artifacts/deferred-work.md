@@ -102,3 +102,12 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: the launcher's one timeout covers both a sandboxed start that has not yet reached the harness and a harness that runs too long, so both read "not run: timed out after <n> s". Telling them apart needs to see the moment the harness is exec'd, through kqueue NOTE_EXEC or proc_pidpath: either the event feature on the existing `nix` pin, or a one-module exception to `forbid(unsafe_code)`. Neither is needed today; a later story takes it up if a report needs the two told apart.
   evidence: `Launcher::run` sets the deadline after `spawn` returns, and the stall seen on a heavily loaded host is `sandbox-exec` and `sh` doing their own work before the harness starts, so the timeout test files carry a note that such a host can fail them as a timeout.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: Story 1.7 does not report an entry `claude doctor` rejects as declared and not in effect. usher never runs the harness or its doctor, so it would need a validity rule per key in harness knowledge.
+  evidence: ruled out of Story 1.7 on 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: Story 1.7 does not report OTEL settings in a project or local file as declared and not in effect. Harness knowledge has no OTEL item, and the ruled list of settings keys is unchanged.
+  evidence: ruled out of Story 1.7 on 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: open, not built. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. usher reads only the root's own record, so "not recorded" may be covered by a trusted parent folder.
+  evidence: <https://code.claude.com/docs/en/permissions>, "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. `allow` and `additionalDirectories` in the committed project file wait for trust, `deny` and `ask` still apply; whole project layers are not skipped.

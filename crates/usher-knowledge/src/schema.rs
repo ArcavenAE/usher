@@ -1633,6 +1633,10 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
             Some(reason.to_string())
         }
     };
+    let ignored_values = fact
+        .get("ignored_values")
+        .map(|entry| parse_ignored_values(entry, &owner, merge, sensitive, &scopes))
+        .transpose()?;
     if key.starts_with("env.") && !sensitive && readable_reason.is_none() {
         return Err(fail(
             format!("{owner}: sensitive"),
@@ -1650,8 +1654,91 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
         profile_ownable,
         defaults_rule,
         readable_reason,
-        ignored_values: None,
+        ignored_values,
     })
+}
+
+/// The `ignored_values` table of a settings key. The value is compared as written, so only a
+/// readable key that one layer decides can carry it.
+fn parse_ignored_values(
+    entry: &TomlItem,
+    owner: &str,
+    merge: MergeKind,
+    sensitive: bool,
+    scopes: &Scopes,
+) -> Result<IgnoredValues, UsherError> {
+    let owner = format!("{owner}: ignored_values");
+    let table = entry.as_table_like().ok_or_else(|| {
+        fail(
+            owner.clone(),
+            "`ignored_values` must be a table with `layers` and `values`",
+        )
+    })?;
+    reject_unknown_keys(table, &["layers", "values"], &owner)?;
+    if sensitive {
+        return Err(fail(owner, "`ignored_values` needs `sensitive = false`"));
+    }
+    if !matches!(merge, MergeKind::Scalar | MergeKind::OwnRule) {
+        return Err(fail(
+            owner,
+            "`ignored_values` needs a scalar or own-rule key",
+        ));
+    }
+    let mut layers = Vec::new();
+    for name in distinct_strings(table, "layers", &owner)? {
+        let Some((_, layer)) = SCOPE_LAYERS.iter().find(|(known, _)| *known == name) else {
+            return Err(fail(
+                owner,
+                format!("`{name}` is not one of managed, user, project, local"),
+            ));
+        };
+        if let Scopes::Layers(allowed) = scopes
+            && !allowed.contains(layer)
+        {
+            return Err(fail(owner, format!("`{name}` is not in `scopes`")));
+        }
+        layers.push(*layer);
+    }
+    let values = distinct_strings(table, "values", &owner)?
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    Ok(IgnoredValues { layers, values })
+}
+
+/// A required, non-empty list of non-blank strings with no repeats.
+fn distinct_strings<'a>(
+    table: &'a dyn TableLike,
+    name: &str,
+    owner: &str,
+) -> Result<Vec<&'a str>, UsherError> {
+    let list = table
+        .get(name)
+        .and_then(TomlItem::as_array)
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| {
+            fail(
+                owner,
+                format!("`{name}` is required and must be a non-empty list"),
+            )
+        })?;
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in list {
+        let text = entry
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| {
+                fail(
+                    owner,
+                    format!("every entry of `{name}` must be a non-empty string"),
+                )
+            })?;
+        if seen.contains(&text) {
+            return Err(fail(owner, format!("`{text}` is listed twice in `{name}`")));
+        }
+        seen.push(text);
+    }
+    Ok(seen)
 }
 
 /// An optional flag that may only be written as `true`; absent reads false.

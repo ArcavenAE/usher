@@ -380,6 +380,8 @@ So that a setting that silently stopped applying no longer looks like one that w
 **When** trust is mapped
 **Then** the state matches `projects[<repo root>].hasTrustDialogAccepted` in `~/.claude.json`, read by key only, and an untrusted directory whose project layers do not load says so
 
+> Note, 2027-01-02. Story 1.7 does not cover two cases named above: an entry `claude doctor` rejects, and OTEL settings in a project or local file (director ruling of 2027-01-02). It also does not yet say what an untrusted directory leaves unapplied: open, not built. The vendor's permissions page describes specific settings held until trust, not whole project layers that do not load. All three are recorded in `implementation-artifacts/deferred-work.md`.
+
 ### Story 1.8: Instruction, skill and agent files as metadata
 
 As a person using any supported harness,
