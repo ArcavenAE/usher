@@ -466,14 +466,46 @@ fn doubt(listed: &[Listed<'_>], layer: &Layer<'_>) -> Option<String> {
     }
     let object = layer.object.as_ref()?;
     let bad = listed.iter().find(|key| {
-        in_scope(key.fact, layer.name)
-            && value_at(object, &key.segments).is_some_and(|value| !listed_value(key.fact, value))
+        value_at(object, &key.segments).is_some_and(|value| !listed_value(key.fact, value))
     })?;
     Some(format!(
         "the {} file holds a value not listed for {}; Claude Code skips the file or that entry",
         layer.name,
         bad.fact.key()
     ))
+}
+
+const WORKTREE: &str =
+    "the repository is a git worktree, and usher does not look up the main checkout's trust";
+const BAD_GIT: &str = "the .git file cannot be read or understood";
+/// The largest `.git` file the worktree check reads.
+const GIT_FILE_LIMIT: u64 = 4096;
+
+/// Why a record for `root` would answer for the wrong folder: Claude Code keys the trust of
+/// a worktree on the main checkout. A submodule's `.git` file names a folder with no
+/// `commondir`, and it keeps its own record.
+fn wrong_folder(root: &Path) -> Option<&'static str> {
+    let dot_git = root.join(".git");
+    match fs::metadata(&dot_git) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return None,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(BAD_GIT),
+    }
+    let mut text = String::new();
+    let read = fs::File::open(&dot_git)
+        .and_then(|file| file.take(GIT_FILE_LIMIT).read_to_string(&mut text));
+    let named = text
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|named| read.is_ok() && !named.is_empty())
+        .map(|named| root.join(named))
+        .filter(|named| named.is_dir());
+    match named.map(|named| named.join("commondir").try_exists()) {
+        Some(Ok(true)) => Some(WORKTREE),
+        Some(Ok(false)) => None,
+        _ => Some(BAD_GIT),
+    }
 }
 
 /// Why this folder does not count as trusted; `None` when a record says it is. Trust given
@@ -493,6 +525,9 @@ fn trust_gap(context: &LaunchContext, trust: Option<&TrustReading>) -> Option<Tr
     };
     if same(root, &context.home) {
         return unknown("the repository root is the home directory");
+    }
+    if let Some(reason) = wrong_folder(root) {
+        return unknown(reason);
     }
     match trust.map(|t| &t.state) {
         Some(TrustState::Trusted) => None,
@@ -531,8 +566,8 @@ fn waiting(
         (
             ReadingStatus::NotDecided,
             format!(
-                "{}; the {layer} file waits for folder trust only if git tracks it or .claude \
-                 is a symlink, and usher does not run git",
+                "{}; the {layer} file's rules wait for folder trust, or for a git check that \
+                 usher does not run",
                 gap.reason
             ),
         )
@@ -967,7 +1002,11 @@ fn trust(
         .keys()
         .first()?;
     let source_path = context.global_state_dir.join(".claude.json");
-    let (state, note) = match record(&source_path, root, key) {
+    let found = match wrong_folder(root) {
+        Some(reason) => Err(reason.to_string()),
+        None => record(&source_path, root, key),
+    };
+    let (state, note) = match found {
         Ok(Some(true)) => (TrustState::Trusted, None),
         Ok(Some(false)) => (TrustState::NotTrusted, None),
         Ok(None) => (
