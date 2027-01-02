@@ -129,3 +129,9 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: deferred on 2027-01-02. In the configuration home (the home directory, or a directory whose `.claude` is set as `CLAUDE_CONFIG_DIR`, except where that directory is inside a git repository and the local settings are kept at the repository root) the local file's allow rules need no trust. usher does not recognise that place, so without a trusted record, or at the home directory, those rows read not decided although Claude Code applies them.
   evidence: <https://code.claude.com/docs/en/permissions#when-your-local-settings-file-needs-trust>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. With several managed sources, usher picks the one that counts by its key names, so a source whose policy keys are all `null` still wins over the one below it.
+  evidence: <https://code.claude.com/docs/en/managed-settings#when-an-admin-document-counts-as-present> ("It sets any policy key to a value other than `null`"), read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. An entry of the wrong type inside a permission list, such as `null`, reads in effect.
+  evidence: <https://code.claude.com/docs/en/managed-settings#find-entries-claude-code-dropped> ("first skips each individual entry it can repair, such as one invalid permission rule"), read 2027-01-02.
