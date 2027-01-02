@@ -2934,3 +2934,98 @@ settings_key = { key = "fx.closed", merge = "scalar", sensitive = false, scopes 
         ReadingStatus::Unread
     );
 }
+
+#[test]
+fn an_unlisted_value_and_folder_trust_in_one_project_file() {
+    let rig = Rig::new();
+    let file = rig.write(
+        &rig.project_file(),
+        r#"{"permissions": {"defaultMode": "bogus", "allow": ["Read"]}}"#,
+    );
+    record_trust(&rig, &rig.repo, true);
+    let note = skipped("project");
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+    record_trust(&rig, &rig.repo, false);
+    let note =
+        format!("not applied from project: the folder is not trusted; knowledge item {ALLOW_ITEM}");
+    assert_eq!(
+        from_file(&rig.seed_map(&[]), ALLOW, &file),
+        vec![(ReadingStatus::Unread, Some(note.as_str()))]
+    );
+}
+
+#[test]
+fn local_allow_rules_are_not_decided_when_trust_is_not_known() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.local_file(), &allow(&["Read"]));
+    for (repo, state, reason) in [
+        (
+            Some(rig.repo.clone()),
+            "{oops",
+            "the trust record was not checked",
+        ),
+        (None, r#"{"projects":{}}"#, "not in a repository"),
+        (
+            Some(rig.home()),
+            r#"{"projects":{}}"#,
+            "the repository root is the home directory",
+        ),
+    ] {
+        rig.write(&rig.home().join(".claude.json"), state);
+        let mut context = rig.context(&[]);
+        context.repo = repo;
+        let note = format!("{reason}; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+        assert_eq!(
+            from_file(&map_in(&rig, &context), ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))],
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_true_record_for_the_home_directory_does_not_settle_trust() {
+    let rig = Rig::new();
+    let file = rig.write(&rig.project_file(), &allow(&["Read"]));
+    record_trust(&rig, &rig.home(), true);
+    let mut context = rig.context(&[]);
+    context.repo = Some(rig.home());
+    let note = format!(
+        "waits for folder trust: the repository root is the home directory; knowledge item \
+         {ALLOW_ITEM}"
+    );
+    assert_eq!(
+        from_file(&map_in(&rig, &context), ALLOW, &file),
+        vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+    );
+}
+
+#[test]
+fn a_key_the_bad_file_does_not_set_is_still_decided_below_it() {
+    let rig = Rig::new();
+    let project = rig.write(&rig.project_file(), &mode("bogus"));
+    let user = rig.write(&rig.user_file(), r#"{"model": "u"}"#);
+    let map = rig.seed_map(&[]);
+    assert_unlisted(&map, "project");
+    assert_eq!(
+        from_file(&map, "model", &user),
+        vec![(ReadingStatus::InEffect, None)]
+    );
+    assert!(from_file(&map, "model", &project).is_empty());
+}
+
+#[test]
+fn auto_and_bypass_in_the_user_file_stay_listed_values() {
+    for value in ["auto", "bypassPermissions"] {
+        let rig = Rig::new();
+        let map = mode_map(
+            &rig,
+            &[(rig.user_file(), value), (rig.project_file(), "bogus")],
+        );
+        assert_unlisted(&map, "project");
+        assert_status(&map, "user", ReadingStatus::InEffect);
+    }
+}
