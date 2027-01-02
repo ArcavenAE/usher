@@ -2481,8 +2481,8 @@ fn an_unreadable_starting_local_file_does_not_block_the_root_value() {
 const ALLOW: &str = "permissions.allow";
 const ALLOW_ITEM: &str = "claude-code.key-permissions-allow";
 const MODE_ITEM: &str = "claude-code.key-permissions-defaultmode";
-const NO_GIT: &str = "the local file waits for folder trust only if git tracks it or .claude is a \
-                      symlink, and usher does not run git";
+const NO_GIT: &str = "the local file's rules wait for folder trust, or for a git check that \
+                      usher does not run";
 
 fn allow(rules: &[&str]) -> String {
     serde_json::json!({"permissions": {"allow": rules}}).to_string()
@@ -3062,5 +3062,104 @@ fn a_null_in_the_managed_file_is_no_entry() {
     }
     for key in [MODE, "model", "managedSourcesBehavior"] {
         assert!(from_file(&map, key, &managed).is_empty(), "{key}");
+    }
+}
+
+// ---- a git worktree keys trust on the main checkout -------------------------------------
+
+const WORKTREE: &str =
+    "the repository is a git worktree, and usher does not look up the main checkout's trust";
+const BAD_GIT: &str = "the .git file cannot be read or understood";
+
+/// Every allow row of the project and local files is not decided, with `reason`.
+#[track_caller]
+fn assert_waits(rig: &Rig, map: &SettingsMap, reason: &str) {
+    let project = format!("waits for folder trust: {reason}; knowledge item {ALLOW_ITEM}");
+    let local = format!("{reason}; {NO_GIT}; knowledge item {ALLOW_ITEM}");
+    for (file, note) in [(rig.project_file(), project), (rig.local_file(), local)] {
+        assert_eq!(
+            from_file(map, ALLOW, &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+        );
+    }
+}
+
+fn rig_with_allow_rules() -> Rig {
+    let rig = Rig::new();
+    rig.write(&rig.project_file(), &allow(&["Read"]));
+    rig.write(&rig.local_file(), &allow(&["Edit"]));
+    rig
+}
+
+#[test]
+fn a_worktree_takes_no_trust_answer_from_its_own_path() {
+    for record in [None, Some(true), Some(false)] {
+        for relative in [false, true] {
+            let rig = rig_with_allow_rules();
+            let named = rig.home().join("work/main/.git/worktrees/repo");
+            rig.write(&named.join("commondir"), "../..\n");
+            let target = if relative {
+                "../main/.git/worktrees/repo".to_string()
+            } else {
+                named.display().to_string()
+            };
+            rig.write(&rig.repo.join(".git"), &format!("gitdir: {target}\n"));
+            if let Some(accepted) = record {
+                record_trust(&rig, &rig.repo, accepted);
+            }
+            let map = rig.seed_map(&[]);
+            assert_waits(&rig, &map, WORKTREE);
+            assert_eq!(
+                map.trust.map(|t| t.state),
+                Some(usher_core::TrustState::NotChecked),
+                "{record:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_git_file_that_is_not_understood_leaves_trust_not_decided() {
+    for text in ["nonsense", "gitdir: ", "gitdir: /nonexistent/usher/gitdir"] {
+        let rig = rig_with_allow_rules();
+        rig.write(&rig.repo.join(".git"), text);
+        record_trust(&rig, &rig.repo, true);
+        assert_waits(&rig, &rig.seed_map(&[]), BAD_GIT);
+    }
+}
+
+#[test]
+fn a_submodule_keeps_its_own_trust_record() {
+    let rig = rig_with_allow_rules();
+    fs::create_dir_all(rig.home().join("work/.git/modules/repo")).expect("dirs");
+    rig.write(&rig.repo.join(".git"), "gitdir: ../.git/modules/repo\n");
+    record_trust(&rig, &rig.repo, true);
+    let map = rig.seed_map(&[]);
+    for file in [rig.project_file(), rig.local_file()] {
+        assert_eq!(
+            from_file(&map, ALLOW, &file),
+            vec![(ReadingStatus::InEffect, None)]
+        );
+    }
+}
+
+#[test]
+fn an_unlisted_value_outside_its_scope_still_leaves_that_file_not_decided() {
+    for layer in ["user", "project", "local"] {
+        let rig = Rig::new();
+        let path = match layer {
+            "user" => rig.user_file(),
+            "project" => rig.project_file(),
+            _ => rig.local_file(),
+        };
+        let file = rig.write(&path, r#"{"managedSourcesBehavior": "both", "model": "m"}"#);
+        let note = format!(
+            "the {layer} file holds a value not listed for managedSourcesBehavior; Claude Code \
+             skips the file or that entry"
+        );
+        assert_eq!(
+            from_file(&rig.seed_map(&[]), "model", &file),
+            vec![(ReadingStatus::NotDecided, Some(note.as_str()))]
+        );
     }
 }
