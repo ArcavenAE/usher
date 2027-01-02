@@ -143,4 +143,4 @@
   evidence: <https://code.claude.com/docs/en/managed-settings#keys-that-fail-closed>, read 2027-01-02.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: deferred on 2027-01-02. Most `env` values wait for folder trust too. usher does not apply that to `env.CLAUDE_CODE_AUTO_MODE_SERVER`.
-  evidence: <https://code.claude.com/docs/en/settings#a-value-you-set-is-ignored> and the settings page's "The key waits for trust", read 2027-01-02.
+  evidence: <https://code.claude.com/docs/en/settings#a-committed-key-doesn%E2%80%99t-reach-teammates> ("The key waits for trust"), read 2027-01-02.
