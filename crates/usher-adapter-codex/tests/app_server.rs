@@ -507,7 +507,7 @@ fn a_key_left_out_is_not_shown_as_the_persons_setting() {
         ),
     );
     let knowledge = KnowledgeFile::parse(
-        r#"schema_version = 6
+        r#"schema_version = 7
 sequence = 30
 
 [[item]]
@@ -690,7 +690,7 @@ const USER: &str = r#"{"type":"user","file":"__HOME__/config.toml"}"#;
 const SYSTEM: &str = r#"{"type":"system","file":"/etc/codex/config.toml"}"#;
 
 fn listing(keys: &[&str]) -> KnowledgeFile {
-    let mut text = String::from("schema_version = 6\nsequence = 30\n");
+    let mut text = String::from("schema_version = 7\nsequence = 30\n");
     for (n, key) in keys.iter().enumerate() {
         text.push_str(&format!(
             r#"

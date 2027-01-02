@@ -45,7 +45,23 @@ The first four rows are green on main and are pinned, not new. The rest wait on 
 
 </frozen-after-approval>
 
-## Open questions (operator rulings pending)
+## Rulings (2027-01-02)
+
+- Q-a: option 1. A value a layer ignores reads `Unread` with a note naming the knowledge item; no store change. With the narrower reading for `permissions.defaultMode` recorded in `deferred-work.md`: rows ranking below an ignored row read not decided, because what applies instead is not stated; rows ranking above it, and every case with no ignored value, resolve as scalar.
+- Q-b: out. Entries `claude doctor` rejects are deferred.
+- Q-c and Q-d: settled by the trust reading shipped in usher#97.
+- Q-e: option 1, two pull requests. A0 adds the knowledge field (`ignored_values`, schema 6 to 7); A changes the reader and the `defaultMode` merge together.
+- Q-f: out. OTEL settings in a project or local file are deferred; the ruled key list is unchanged.
+
+## Not covered by Story 1.7
+
+Nobody should read 1.7 as covering these. Each is recorded in `deferred-work.md`.
+
+- An entry `claude doctor` rejects (ruled out, 2027-01-02).
+- OTEL settings in a project or local file (ruled out, 2027-01-02).
+- Reporting what an untrusted folder does not apply: deferred by director's ruling of 2027-01-02. Source: <https://code.claude.com/docs/en/permissions>, sections "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. It does not say that project layers do not load. It says the committed project file's `permissions.allow` and `additionalDirectories` wait for trust (the local file's too when git tracks it or `.claude` is a symlink), `deny` and `ask` still apply, and repository MCP approvals and some helpers are held. Trusting a parent folder does not count for allow rules or additional directories. The criterion's sentence "an untrusted directory whose project layers do not load says so" did not match the source and is corrected in `epics.md`.
+
+## Open questions as first asked (kept for the record)
 
 Every question here is open. A proposal is the builder's, recorded beside the question as context, and is not an answer. Red Gate does not start on a part until the questions that part depends on are ruled.
 

@@ -19,7 +19,7 @@ use crate::{Version, VersionRange};
 const EMBEDDED: &str = include_str!("../knowledge/harness-knowledge.toml");
 
 /// The only schema version this build reads.
-const SUPPORTED_SCHEMA: u32 = 6;
+const SUPPORTED_SCHEMA: u32 = 7;
 
 const STEP: &str = "load harness knowledge";
 const NEXT: &str =
@@ -467,6 +467,28 @@ pub enum Scopes {
     Layers(Vec<SourceLayer>),
 }
 
+/// Values of a settings key that the harness does not apply from some layers. It states
+/// nothing about what applies instead. A value is compared as written: nothing is trimmed
+/// and case counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredValues {
+    layers: Vec<SourceLayer>,
+    values: Vec<String>,
+}
+
+impl IgnoredValues {
+    /// The layers whose files do not get these values applied.
+    pub fn layers(&self) -> &[SourceLayer] {
+        &self.layers
+    }
+
+    /// The values that are not applied from those layers, compared as written (no trimming,
+    /// case counts).
+    pub fn values(&self) -> &[String] {
+        &self.values
+    }
+}
+
 /// What harness knowledge says about one settings key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsKeyFact {
@@ -478,6 +500,7 @@ pub struct SettingsKeyFact {
     profile_ownable: bool,
     defaults_rule: bool,
     readable_reason: Option<String>,
+    ignored_values: Option<IgnoredValues>,
 }
 
 impl SettingsKeyFact {
@@ -494,6 +517,11 @@ impl SettingsKeyFact {
     /// Whether the value is never read or stored, even though the key is listed.
     pub fn sensitive(&self) -> bool {
         self.sensitive
+    }
+
+    /// The values the harness does not apply from some layers, if knowledge names any.
+    pub fn ignored_values(&self) -> Option<&IgnoredValues> {
+        self.ignored_values.as_ref()
     }
 
     /// The layers whose files may set the key.
@@ -1524,6 +1552,7 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
             "profile_ownable",
             "defaults_rule",
             "readable_reason",
+            "ignored_values",
         ],
         &owner,
     )?;
@@ -1606,6 +1635,10 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
             Some(reason.to_string())
         }
     };
+    let ignored_values = fact
+        .get("ignored_values")
+        .map(|entry| parse_ignored_values(entry, &owner, merge, sensitive, &scopes))
+        .transpose()?;
     if key.starts_with("env.") && !sensitive && readable_reason.is_none() {
         return Err(fail(
             format!("{owner}: sensitive"),
@@ -1623,7 +1656,91 @@ fn parse_settings_key(table: &dyn TableLike, owner: &str) -> Result<SettingsKeyF
         profile_ownable,
         defaults_rule,
         readable_reason,
+        ignored_values,
     })
+}
+
+/// The `ignored_values` table of a settings key. The value is compared as written, so only a
+/// readable key that one layer decides can carry it.
+fn parse_ignored_values(
+    entry: &TomlItem,
+    owner: &str,
+    merge: MergeKind,
+    sensitive: bool,
+    scopes: &Scopes,
+) -> Result<IgnoredValues, UsherError> {
+    let owner = format!("{owner}: ignored_values");
+    let table = entry.as_table_like().ok_or_else(|| {
+        fail(
+            owner.clone(),
+            "`ignored_values` must be a table with `layers` and `values`",
+        )
+    })?;
+    reject_unknown_keys(table, &["layers", "values"], &owner)?;
+    if sensitive {
+        return Err(fail(owner, "`ignored_values` needs `sensitive = false`"));
+    }
+    if !matches!(merge, MergeKind::Scalar | MergeKind::OwnRule) {
+        return Err(fail(
+            owner,
+            "`ignored_values` needs a scalar or own-rule key",
+        ));
+    }
+    let mut layers = Vec::new();
+    for name in distinct_strings(table, "layers", &owner)? {
+        let Some((_, layer)) = SCOPE_LAYERS.iter().find(|(known, _)| *known == name) else {
+            return Err(fail(
+                owner,
+                format!("`{name}` is not one of managed, user, project, local"),
+            ));
+        };
+        if let Scopes::Layers(allowed) = scopes
+            && !allowed.contains(layer)
+        {
+            return Err(fail(owner, format!("`{name}` is not in `scopes`")));
+        }
+        layers.push(*layer);
+    }
+    let values = distinct_strings(table, "values", &owner)?
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    Ok(IgnoredValues { layers, values })
+}
+
+/// A required, non-empty list of non-blank strings with no repeats.
+fn distinct_strings<'a>(
+    table: &'a dyn TableLike,
+    name: &str,
+    owner: &str,
+) -> Result<Vec<&'a str>, UsherError> {
+    let list = table
+        .get(name)
+        .and_then(TomlItem::as_array)
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| {
+            fail(
+                owner,
+                format!("`{name}` is required and must be a non-empty list"),
+            )
+        })?;
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in list {
+        let text = entry
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| {
+                fail(
+                    owner,
+                    format!("every entry of `{name}` must be a non-empty string"),
+                )
+            })?;
+        if seen.contains(&text) {
+            return Err(fail(owner, format!("`{text}` is listed twice in `{name}`")));
+        }
+        seen.push(text);
+    }
+    Ok(seen)
 }
 
 /// An optional flag that may only be written as `true`; absent reads false.
@@ -2167,7 +2284,7 @@ mod tests {
     use super::*;
 
     const VALID: &str = r#"
-schema_version = 6
+schema_version = 7
 sequence = 7
 
 [[item]]
@@ -2302,7 +2419,7 @@ capabilities = ["inventory", "map"]
             &VALID.replace("sequence = 7", "sequence = \"seven\""),
             "sequence",
         );
-        rejects(&VALID.replace("schema_version = 6\n", ""), "schema_version");
+        rejects(&VALID.replace("schema_version = 7\n", ""), "schema_version");
     }
 
     #[test]
@@ -2312,15 +2429,15 @@ capabilities = ["inventory", "map"]
 
     #[test]
     fn items_must_be_tables() {
-        rejects("schema_version = 6\nsequence = 1\nitem = 3\n", "[[item]]");
+        rejects("schema_version = 7\nsequence = 1\nitem = 3\n", "[[item]]");
     }
 
     #[test]
     fn the_file_reports_its_version() {
         let file = KnowledgeFile::parse(VALID).expect("valid");
         assert_eq!(file.version().sequence(), 7);
-        assert_eq!(file.version().schema_version(), 6);
-        assert_eq!(file.version().to_string(), "knowledge v7 (schema 6)");
+        assert_eq!(file.version().schema_version(), 7);
+        assert_eq!(file.version().to_string(), "knowledge v7 (schema 7)");
     }
 
     #[test]
@@ -2343,7 +2460,7 @@ capabilities = ["inventory", "map"]
         assert!(lines.contains(&"demo 1.5.0: apply unsupported".to_string()));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("knowledge v7 (schema 6)")
+            Some("knowledge v7 (schema 7)")
         );
     }
 

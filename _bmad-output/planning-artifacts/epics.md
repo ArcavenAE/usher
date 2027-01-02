@@ -378,7 +378,9 @@ So that a setting that silently stopped applying no longer looks like one that w
 
 **Given** a repo root
 **When** trust is mapped
-**Then** the state matches `projects[<repo root>].hasTrustDialogAccepted` in `~/.claude.json`, read by key only, and an untrusted directory whose project layers do not load says so
+**Then** the state matches `projects[<repo root>].hasTrustDialogAccepted` in `~/.claude.json`, read by key only. Until the folder is trusted, specific settings wait (the committed project file's `permissions.allow` and `additionalDirectories`), while `deny` and `ask` still apply; reporting the settings that wait is deferred
+
+> Note, 2027-01-02. Story 1.7 does not cover three things: an entry `claude doctor` rejects, OTEL settings in a project or local file, and reporting the settings that wait for folder trust (director rulings of 2027-01-02). The trust criterion above was corrected the same day: it had said that an untrusted directory's project layers do not load, which does not match the vendor's permissions page (<https://code.claude.com/docs/en/permissions>, "Project allow rules and workspace trust" and "What runs before you trust a folder"). All three are recorded in `implementation-artifacts/deferred-work.md`.
 
 ### Story 1.8: Instruction, skill and agent files as metadata
 
