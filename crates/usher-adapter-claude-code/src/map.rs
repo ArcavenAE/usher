@@ -17,7 +17,9 @@ use usher_core::{
     SkippedLayer, SourceListing, SourceStatus,
 };
 use usher_core::{TrustReading, TrustState};
-use usher_knowledge::{Item, KnowledgeFile, MergeKind, Scopes, SettingsKeyFact, Version};
+use usher_knowledge::{
+    Item, KnowledgeFile, MergeKind, Scopes, SettingsKeyFact, SourceLayer, Version,
+};
 
 use crate::{HARNESS, layer_name};
 
@@ -49,6 +51,16 @@ struct Layer<'a> {
     object: Option<serde_json::Map<String, Value>>,
     /// Why the file could not be read, when it could not: never any of its bytes.
     unreadable: Option<String>,
+    /// Set when this file holds a value not listed for a key: the harness then skips the
+    /// file or only that entry, so nothing else it sets is decided.
+    doubt: Option<String>,
+}
+
+/// Why the folder does not count as trusted.
+struct TrustGap {
+    reason: &'static str,
+    /// A record says it is not trusted, as against usher not knowing.
+    refused: bool,
 }
 
 enum Role<'a> {
@@ -131,12 +143,16 @@ pub(crate) fn map_settings(
             role,
             object: object.as_ref().ok().cloned(),
             unreadable: object.err(),
+            doubt: None,
         });
     }
     layers.sort_by_key(|layer| layer.rank);
     for (place, layer) in layers.iter_mut().enumerate() {
         layer.place = place;
+        layer.doubt = doubt(&listed, layer);
     }
+    let trust = trust(knowledge, installed.as_ref(), context);
+    let gap = trust_gap(context, trust.as_ref());
 
     let mut rows: Vec<Row> = Vec::new();
     let mut occurrences: Vec<Vec<Occurrence<'_>>> = listed.iter().map(|_| Vec::new()).collect();
@@ -178,7 +194,7 @@ pub(crate) fn map_settings(
         })
         .collect();
     for (key, found) in listed.iter().zip(&occurrences) {
-        decide(key, found, &unplaced, context, &mut rows);
+        decide(key, found, &unplaced, context, gap.as_ref(), &mut rows);
     }
 
     rows.sort_by(|a, b| {
@@ -227,7 +243,7 @@ pub(crate) fn map_settings(
         readings: rows.into_iter().map(|r| r.reading).collect(),
         skipped_layers,
         not_observed,
-        trust: trust(knowledge, installed.as_ref(), context),
+        trust,
         loaded_skills: Vec::new(),
     }
 }
@@ -419,12 +435,120 @@ fn ignored_value<'a>(fact: &SettingsKeyFact, layer: &str, value: &'a Value) -> O
     .then_some(text)
 }
 
+/// Whether the value is one knowledge lists for the key; true when it lists none.
+fn listed_value(fact: &SettingsKeyFact, value: &Value) -> bool {
+    fact.valid_values().is_none_or(|valid| {
+        value
+            .as_str()
+            .is_some_and(|text| valid.iter().any(|v| v == text))
+    })
+}
+
+/// The value at the full key path, segment by segment.
+fn value_at<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    segments: &[&str],
+) -> Option<&'a Value> {
+    let (first, rest) = segments.split_first()?;
+    let value = object.get(*first)?;
+    if rest.is_empty() {
+        Some(value)
+    } else {
+        value_at(value.as_object()?, rest)
+    }
+}
+
+/// The note for a file that holds an unlisted value. A managed file keeps its other
+/// entries, so it never gets one.
+fn doubt(listed: &[Listed<'_>], layer: &Layer<'_>) -> Option<String> {
+    if layer.name == "managed" || !matches!(layer.role, Role::Decides) {
+        return None;
+    }
+    let object = layer.object.as_ref()?;
+    let bad = listed.iter().find(|key| {
+        in_scope(key.fact, layer.name)
+            && value_at(object, &key.segments).is_some_and(|value| !listed_value(key.fact, value))
+    })?;
+    Some(format!(
+        "the {} file holds a value not listed for {}; Claude Code skips the file or that entry",
+        layer.name,
+        bad.fact.key()
+    ))
+}
+
+/// Why this folder does not count as trusted; `None` when a record says it is. Trust given
+/// in the home directory is not written down, so a record for it settles nothing.
+fn trust_gap(context: &LaunchContext, trust: Option<&TrustReading>) -> Option<TrustGap> {
+    let unknown = |reason| {
+        Some(TrustGap {
+            reason,
+            refused: false,
+        })
+    };
+    let Some(root) = &context.repo else {
+        return unknown("not in a repository");
+    };
+    let same = |a: &Path, b: &Path| {
+        a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    };
+    if same(root, &context.home) {
+        return unknown("the repository root is the home directory");
+    }
+    match trust.map(|t| &t.state) {
+        Some(TrustState::Trusted) => None,
+        Some(TrustState::NotTrusted) => Some(TrustGap {
+            reason: "the folder is not trusted",
+            refused: true,
+        }),
+        Some(TrustState::NotRecorded) => unknown("no trust record for this repository root"),
+        _ => unknown("the trust record was not checked"),
+    }
+}
+
+/// The status and note for entries that wait for folder trust, when this layer's do.
+fn waiting(
+    fact: &SettingsKeyFact,
+    layer: &str,
+    item: &str,
+    gap: Option<&TrustGap>,
+) -> Option<(ReadingStatus, String)> {
+    let needs = fact.needs_trust()?;
+    let gap = gap?;
+    let names = |layers: &[SourceLayer]| layers.iter().any(|l| layer_name(*l) == layer);
+    let (status, why) = if names(needs.layers()) {
+        if gap.refused {
+            (
+                ReadingStatus::Unread,
+                format!("not applied from {layer}: {}", gap.reason),
+            )
+        } else {
+            (
+                ReadingStatus::NotDecided,
+                format!("waits for folder trust: {}", gap.reason),
+            )
+        }
+    } else if names(needs.if_repository_supplied()) {
+        (
+            ReadingStatus::NotDecided,
+            format!(
+                "{}; the {layer} file waits for folder trust only if git tracks it or .claude \
+                 is a symlink, and usher does not run git",
+                gap.reason
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some((status, format!("{why}; knowledge item {item}")))
+}
+
 /// Decides one listed key over the layers that set it.
 fn decide(
     key: &Listed<'_>,
     found: &[Occurrence<'_>],
     unplaced: &[&Layer<'_>],
     context: &LaunchContext,
+    gap: Option<&TrustGap>,
     rows: &mut Vec<Row>,
 ) {
     let fact = key.fact;
@@ -457,6 +581,8 @@ fn decide(
     let mut deciding: Vec<&Occurrence<'_>> = Vec::new();
     // The highest row, by place, whose value knowledge says its layer does not apply.
     let mut ignored: Option<(usize, String)> = None;
+    // A managed source whose unlisted value the harness reads as a value of its own.
+    let mut replaced: Option<(usize, String)> = None;
     for occurrence in found {
         let layer = occurrence.layer;
         if !matches!(layer.role, Role::Decides) {
@@ -464,21 +590,74 @@ fn decide(
                 "not read from {}; knowledge item {}",
                 layer.name, layer.item_id
             );
-            unread(&segments, occurrence, fact, note, rows);
+            unread(
+                &segments,
+                occurrence,
+                fact,
+                ReadingStatus::Unread,
+                note,
+                rows,
+            );
         } else if !in_scope(fact, layer.name) {
             let note = format!(
                 "not read from {} for this key; knowledge item {}",
                 layer.name,
                 key.item.id()
             );
-            unread(&segments, occurrence, fact, note, rows);
+            unread(
+                &segments,
+                occurrence,
+                fact,
+                ReadingStatus::Unread,
+                note,
+                rows,
+            );
+        } else if !listed_value(fact, occurrence.value) {
+            let reads_as = (layer.name == "managed")
+                .then(|| fact.managed_invalid_reads_as())
+                .flatten();
+            let applied = match reads_as {
+                Some(value) => {
+                    replaced = Some((
+                        layer.place,
+                        format!(
+                            "shadowed by {} ({}): its value is not listed and reads as {value}",
+                            layer.name,
+                            layer.path.display()
+                        ),
+                    ));
+                    format!("reads as {value}")
+                }
+                None => format!("not applied from {}", layer.name),
+            };
+            let note = format!(
+                "not a listed value; {applied}; knowledge item {}",
+                key.item.id()
+            );
+            unread(
+                &segments,
+                occurrence,
+                fact,
+                ReadingStatus::Unread,
+                note,
+                rows,
+            );
+        } else if let Some((status, note)) = waiting(fact, layer.name, key.item.id(), gap) {
+            unread(&segments, occurrence, fact, status, note, rows);
         } else if let Some(value) = ignored_value(fact, layer.name, occurrence.value) {
             let note = format!(
                 "not applied from {}; knowledge item {}",
                 layer.name,
                 key.item.id()
             );
-            unread(&segments, occurrence, fact, note, rows);
+            unread(
+                &segments,
+                occurrence,
+                fact,
+                ReadingStatus::Unread,
+                note,
+                rows,
+            );
             if ignored
                 .as_ref()
                 .is_none_or(|(place, _)| layer.place < *place)
@@ -504,6 +683,23 @@ fn decide(
                 None,
                 None,
                 Some(format!("{} present", overrides.variable())),
+            ));
+        }
+        return;
+    }
+
+    if fact.merge() == MergeKind::Scalar
+        && let Some((place, note)) = &replaced
+        && *place < best
+    {
+        for occurrence in &deciding {
+            rows.push(row(
+                segments.clone(),
+                occurrence.layer,
+                ReadingStatus::Shadowed,
+                None,
+                shown(occurrence.value),
+                Some(note.clone()),
             ));
         }
         return;
@@ -559,6 +755,23 @@ fn decide(
         return;
     }
 
+    // The winning file may be skipped whole, so neither it nor what is below is decided.
+    if fact.merge() == MergeKind::Scalar
+        && let Some(note) = deciding.first().and_then(|o| o.layer.doubt.as_ref())
+    {
+        for occurrence in &deciding {
+            rows.push(row(
+                segments.clone(),
+                occurrence.layer,
+                ReadingStatus::NotDecided,
+                None,
+                shown(occurrence.value),
+                Some(note.clone()),
+            ));
+        }
+        return;
+    }
+
     match fact.merge() {
         MergeKind::Scalar => {
             for (index, occurrence) in deciding.iter().enumerate() {
@@ -595,6 +808,11 @@ fn decide(
             let broken = broken_note(fact, unplaced, "; more entries may apply");
             let mut seen: Vec<(&Value, &str)> = Vec::new();
             for occurrence in &deciding {
+                if let Some(note) = &occurrence.layer.doubt {
+                    let status = ReadingStatus::NotDecided;
+                    unread(&segments, occurrence, fact, status, note.clone(), rows);
+                    continue;
+                }
                 let Value::Array(entries) = occurrence.value else {
                     rows.push(row(
                         segments.clone(),
@@ -655,7 +873,13 @@ fn decide(
                     ReadingStatus::NotDecided,
                     None,
                     shown(occurrence.value),
-                    Some(note.clone()),
+                    Some(
+                        occurrence
+                            .layer
+                            .doubt
+                            .clone()
+                            .unwrap_or_else(|| note.clone()),
+                    ),
                 ));
             }
         }
@@ -686,12 +910,13 @@ fn broken_note(fact: &SettingsKeyFact, unplaced: &[&Layer<'_>], suffix: &str) ->
     (!names.is_empty()).then(|| format!("{}{suffix}", names.join("; ")))
 }
 
-/// A reading of a key in a layer that takes no part in deciding it. A list key keeps one
+/// A reading of a key whose layer takes no part in deciding it, or is not decided. A list key keeps one
 /// row per entry; a value shows only for a readable key that is not sensitive.
 fn unread(
     segments: &[String],
     occurrence: &Occurrence<'_>,
     fact: &SettingsKeyFact,
+    status: ReadingStatus,
     note: String,
     rows: &mut Vec<Row>,
 ) {
@@ -702,7 +927,7 @@ fn unread(
                 rows.push(row(
                     segments.to_vec(),
                     occurrence.layer,
-                    ReadingStatus::Unread,
+                    status,
                     Some(u32::try_from(index).unwrap_or(u32::MAX)),
                     shown(entry),
                     Some(note.clone()),
@@ -712,7 +937,7 @@ fn unread(
         value => rows.push(row(
             segments.to_vec(),
             occurrence.layer,
-            ReadingStatus::Unread,
+            status,
             None,
             shown(value),
             Some(note),

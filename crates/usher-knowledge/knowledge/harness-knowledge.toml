@@ -5,8 +5,8 @@
 # research map of 2026-11-02 and cite the sources it cites. Support entries are
 # usher's own statement: no adapter exists yet, so nothing is offered.
 
-schema_version = 7
-sequence = 9
+schema_version = 8
+sequence = 10
 
 [[item]]
 id = "claude-code.config-dir-variable"
@@ -221,10 +221,10 @@ harness = "claude-code"
 layer = "fast"
 class = "settings-keys"
 versions = ">=2.1.317, <3.0.0"
-summary = "The permission allow rules; each layer adds its own entries."
+summary = "The permission allow rules; each layer adds its own entries. Entries in the project file, and in a local file the repository supplies, wait for folder trust (https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust)."
 reference = { kind = "vendor-docs", locator = "https://code.claude.com/docs/en/settings-reference#permissions-allow" }
-last_verified = 2026-11-20
-settings_key = { key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"], profile_ownable = true }
+last_verified = 2027-01-02
+settings_key = { key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"], profile_ownable = true, needs_trust = { layers = ["project"], if_repository_supplied = ["local"] } }
 
 [[item]]
 id = "claude-code.key-permissions-ask"
@@ -254,10 +254,10 @@ harness = "claude-code"
 layer = "fast"
 class = "settings-keys"
 versions = ">=2.1.317, <3.0.0"
-summary = "The default permission mode. The reference says auto and bypassPermissions don't take effect from project or local settings, and does not say what applies instead, so usher reports such a value as not applied and does not decide the values ranked below it."
+summary = "The default permission mode. The reference says auto and bypassPermissions don't take effect from project or local settings, and does not say what applies instead, so usher reports such a value as not applied and does not decide the values ranked below it. An invalid value in a managed source reads as default (https://code.claude.com/docs/en/managed-settings#keys-that-fail-closed, v2.1.282 or later)."
 reference = { kind = "vendor-docs", locator = "https://code.claude.com/docs/en/settings-reference#permissions-defaultmode" }
-last_verified = 2026-11-20
-settings_key = { key = "permissions.defaultMode", merge = "scalar", sensitive = false, scopes = ["any"], ignored_values = { layers = ["project", "local"], values = ["auto", "bypassPermissions"] } }
+last_verified = 2027-01-02
+settings_key = { key = "permissions.defaultMode", merge = "scalar", sensitive = false, scopes = ["any"], ignored_values = { layers = ["project", "local"], values = ["auto", "bypassPermissions"] }, valid_values = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions", "manual"], managed_invalid_reads_as = "default" }
 
 [[item]]
 id = "claude-code.key-automode-environment"
@@ -355,8 +355,8 @@ class = "settings-keys"
 versions = ">=2.1.317, <3.0.0"
 summary = "A control key for how managed sources combine; it carries no policy of its own."
 reference = { kind = "vendor-docs", locator = "https://code.claude.com/docs/en/settings-reference#managedsourcesbehavior" }
-last_verified = 2026-11-20
-settings_key = { key = "managedSourcesBehavior", merge = "scalar", sensitive = false, scopes = ["managed"] }
+last_verified = 2027-01-02
+settings_key = { key = "managedSourcesBehavior", merge = "scalar", sensitive = false, scopes = ["managed"], valid_values = ["first-wins", "merge"] }
 
 [[item]]
 id = "claude-code.key-env"

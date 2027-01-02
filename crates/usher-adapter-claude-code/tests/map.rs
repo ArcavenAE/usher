@@ -21,7 +21,7 @@ const VERSION: &str = "2.1.317";
 /// A small knowledge file: the three always-read layers, a stack, one plain key and one
 /// sensitive key that only the user layer may set.
 const FIXTURE: &str = r#"
-schema_version = 7
+schema_version = 8
 sequence = 30
 
 [[item]]
@@ -373,6 +373,7 @@ fn a_list_key_keeps_every_entry_with_its_layer_file_and_position() {
         &rig.project_file(),
         r#"{"permissions": {"allow": ["Edit(b)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let map = rig.seed_map(&[]);
     let rows = readings(&map, "permissions.allow");
     let shape: Vec<(&str, Option<u32>, ReadingStatus)> = rows
@@ -407,6 +408,7 @@ fn a_duplicate_list_entry_in_a_lower_layer_stays_in_effect_and_says_it_is_also_s
         &rig.local_file(),
         r#"{"permissions": {"allow": ["Bash(ls)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let map = rig.seed_map(&[]);
     let local = reading(&map, "permissions.allow", "local");
     let user = reading(&map, "permissions.allow", "user");
@@ -1506,6 +1508,7 @@ fn two_local_files_decide_a_scalar_by_the_root_and_keep_both_lists() {
         &start.join(".claude/settings.local.json"),
         r#"{"model": "start-model", "permissions": {"allow": ["Bash(start)"]}}"#,
     );
+    record_trust(&rig, &rig.repo, true);
     let adapter = rig.adapter(KnowledgeFile::embedded().expect("embedded"));
     let context = rig.context_in(&start, Some(VERSION), &[]);
     let listing = rig.listing(&adapter, &context);
@@ -2878,7 +2881,7 @@ fn an_unlisted_managed_sources_behavior_is_dropped() {
     for value in ["first-wins", "merge"] {
         rig.write(
             &managed_file(&rig),
-            &format!(r#"{{"managedSourcesBehavior": "{value}"}}"#),
+            &format!(r#"{{"managedSourcesBehavior": "{value}", "model": "m"}}"#),
         );
         assert_eq!(
             from_file(&rig.seed_map(&[]), key, &managed),
@@ -2920,14 +2923,13 @@ settings_key = { key = "fx.closed", merge = "scalar", sensitive = false, scopes 
         &rig.user_file(),
         r#"{"fx": {"gated": ["a"], "closed": "maybe"}}"#,
     );
-    record_trust(&rig, &rig.repo, false);
     let adapter = rig.adapter(knowledge);
     let context = rig.context(&[]);
     let listing = rig.listing(&adapter, &context);
     let map = adapter.map_settings(&listing, &context).expect("a map");
     assert_eq!(
         from_file(&map, "fx.gated", &user)[0].0,
-        ReadingStatus::Unread
+        ReadingStatus::NotDecided
     );
     assert_eq!(
         from_file(&map, "fx.closed", &user)[0].0,

@@ -258,7 +258,7 @@ mod tests {
                 &trusting(&signer, None),
             )
             .expect("accepted");
-        assert_eq!(version.to_string(), "knowledge v2 (schema 7)");
+        assert_eq!(version.to_string(), "knowledge v2 (schema 8)");
         assert_eq!(sequence(&knowledge), 2);
     }
 
