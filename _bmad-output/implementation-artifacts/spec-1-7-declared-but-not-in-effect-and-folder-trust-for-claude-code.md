@@ -57,13 +57,13 @@ The first four rows are green on main and are pinned, not new. The rest wait on 
 
 Nobody should read 1.7 as covering these. Each is recorded in `deferred-work.md`.
 
-- An entry `claude doctor` rejects (ruled out, 2027-01-02).
-- OTEL settings in a project or local file (ruled out, 2027-01-02).
-- Reporting what an untrusted folder does not apply: deferred by director's ruling of 2027-01-02. Source: <https://code.claude.com/docs/en/permissions>, sections "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. It does not say that project layers do not load. It says the committed project file's `permissions.allow` and `additionalDirectories` wait for trust (the local file's too when git tracks it or `.claude` is a symlink), `deny` and `ask` still apply, and repository MCP approvals and some helpers are held. Trusting a parent folder does not count for allow rules or additional directories. The criterion's sentence "an untrusted directory whose project layers do not load says so" did not match the source and is corrected in `epics.md`.
+- An entry `claude doctor` rejects (left out, 2027-01-02).
+- OTEL settings in a project or local file (left out, 2027-01-02).
+- Reporting what an untrusted folder does not apply: deferred on 2027-01-02. Source: <https://code.claude.com/docs/en/permissions>, sections "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. It does not say that project layers do not load. It says the committed project file's `permissions.allow` and `additionalDirectories` wait for trust (the local file's too when git tracks it or `.claude` is a symlink), `deny` and `ask` still apply, and repository MCP approvals and some helpers are held. Trusting a parent folder does not count for allow rules or additional directories. The criterion's sentence "an untrusted directory whose project layers do not load says so" did not match the source and is corrected in `epics.md`.
 
 ## Open questions as first asked (kept for the record)
 
-Every question here is open. A proposal is the builder's, recorded beside the question as context, and is not an answer. Red Gate does not start on a part until the questions that part depends on are ruled.
+These were open when asked; the rulings are above. A proposal is the builder's, recorded beside the question as context, and is not an answer. Red Gate does not start on a part until the questions that part depends on are ruled.
 
 **Q-a. How "declared and not in effect" is represented for a value a layer ignores.** On main, `permissions.defaultMode` is one knowledge item with merge `own-rule` and scopes `any`, so every layer's value reads `NotDecided`. The harness ignores only the values `auto` and `bypassPermissions`, and only in the project and local layers, so the fact depends on the value, which no knowledge field states today (schema 5).
 - Option 1: reuse `Unread` with a note naming the knowledge item, as `autoMode` in a project file does now. No store change.
@@ -118,11 +118,11 @@ Every question here is open. A proposal is the builder's, recorded beside the qu
 **New pin:** `autoMode` set in the local layer reads unread with the knowledge item id, and the value comes from the user layer. It is the only new pin for the green cases.
 
 **Execution:**
-- [ ] reds first for each part, shown failing on assertions, reported before any implementation
-- [ ] A0, if Q-a needs it: the knowledge field, schema 6, the check, the seed
-- [ ] A: the FR-2 readings and the local-layer pin
-- [ ] B, if Q-d allows it: the trust knowledge item, the trust reading, the untrusted-layers reason
-- [ ] C, if Q-b keeps it in 1.7
+- [x] reds first for each part, shown failing on assertions, reported before any implementation
+- [x] A0, if Q-a needs it: the knowledge field, schema 6, the check, the seed
+- [x] A: the FR-2 readings and the local-layer pin
+- [x] B (the trust reading shipped in usher#97; the untrusted-layers reason is deferred), if Q-d allows it: the trust knowledge item, the trust reading, the untrusted-layers reason
+- [ ] C, if Q-b keeps it in 1.7 (left out)
 - [ ] sprint status: 1-7 moves with the story
 
 **Acceptance Criteria:**

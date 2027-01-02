@@ -70,7 +70,7 @@
   summary: the child-process test removes `CLAUDE_CONFIG_DIR` from the child's environment by name. A later variable that binds a launch path would be inherited from the host and could change what the test reads.
   evidence: when a binder variable is added, the test removes every launch variable the knowledge names, read from the knowledge file and not listed by hand.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
-  summary: `permissions.defaultMode` is seeded with its own merge rule, so the map shows every layer's value and says what applies is not decided. A narrower form would stay plain scalar unless a project or local layer sets `auto` or `bypassPermissions`, and only then read "not decided (<value> in <layer> does not take effect there; what applies instead is not stated)", which gives the common case its value back.
+  summary: `permissions.defaultMode` is seeded with its own merge rule, so the map shows every layer's value and says what applies is not decided. A narrower form would stay plain scalar unless a project or local layer sets `auto` or `bypassPermissions`, and only then read "not decided (<value> in <layer> does not take effect there; what applies instead is not stated)", which gives the common case its value back. Done in Story 1.7: knowledge names the ignored values, the key merges as a scalar, and only the values ranked below an ignored one read not decided.
   evidence: the settings reference says `auto` and `bypassPermissions` "don't take effect from project or local settings" and does not say what applies instead; the narrower form needs a ruling of its own, or a probe that states the fallback.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: the settings reference says that for conversations the VS Code extension starts, Claude Code reads only user, managed and `--settings` values. That launch context is not mapped yet, so the map's layers for it are not stated.
@@ -104,10 +104,10 @@
   evidence: `Launcher::run` sets the deadline after `spawn` returns, and the stall seen on a heavily loaded host is `sandbox-exec` and `sh` doing their own work before the harness starts, so the timeout test files carry a note that such a host can fail them as a timeout.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: Story 1.7 does not report an entry `claude doctor` rejects as declared and not in effect. usher never runs the harness or its doctor, so it would need a validity rule per key in harness knowledge.
-  evidence: ruled out of Story 1.7 on 2027-01-02.
+  evidence: left out of Story 1.7 on 2027-01-02.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: Story 1.7 does not report OTEL settings in a project or local file as declared and not in effect. Harness knowledge has no OTEL item, and the ruled list of settings keys is unchanged.
-  evidence: ruled out of Story 1.7 on 2027-01-02.
+  evidence: left out of Story 1.7 on 2027-01-02.
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
-  summary: deferred by director's ruling of 2027-01-02. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. The page says trusting a parent folder does not count for allow rules or additional directories, so a parent's record does not cover them. It also says trust accepted in the home directory is held for the session only and not written, so a missing record there does not show that trust was never accepted.
+  summary: deferred on 2027-01-02. usher shows whether the repository root is trusted but not what an untrusted folder leaves unapplied. The narrow case is to report the project file's `permissions.allow` rows as declared and not in effect when the root does not read trusted. The page says trusting a parent folder does not count for allow rules or additional directories, so a parent's record does not cover them. It also says trust accepted in the home directory is held for the session only and not written, so a missing record there does not show that trust was never accepted.
   evidence: <https://code.claude.com/docs/en/permissions>, "Project allow rules and workspace trust" and "What runs before you trust a folder", read 2027-01-02. `allow` and `additionalDirectories` in the committed project file wait for trust, `deny` and `ask` still apply; whole project layers are not skipped.

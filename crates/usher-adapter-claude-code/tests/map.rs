@@ -589,7 +589,7 @@ fn the_children_of_a_sensitive_key_print_by_name_only() {
 
 /// Both rows print under their layers, and no layer is marked in effect for the key.
 #[test]
-fn default_mode_set_in_two_layers_is_not_decided_and_shows_both_rows() {
+fn default_mode_with_an_ignored_project_value_shows_both_rows_and_neither_in_effect() {
     let rig = Rig::new();
     rig.write(
         &rig.user_file(),
@@ -602,10 +602,14 @@ fn default_mode_set_in_two_layers_is_not_decided_and_shows_both_rows() {
     let map = rig.seed_map(&[]);
     let rows = readings(&map, "permissions.defaultMode");
     assert_eq!(rows.len(), 2, "{rows:?}");
-    for row in &rows {
-        assert_eq!(row.status, ReadingStatus::NotDecided, "{row:?}");
-        assert_eq!(row.note.as_deref(), Some("own merge rule"));
-    }
+    assert_eq!(
+        reading(&map, "permissions.defaultMode", "user").status,
+        ReadingStatus::NotDecided
+    );
+    assert_eq!(
+        reading(&map, "permissions.defaultMode", "project").status,
+        ReadingStatus::Unread
+    );
     assert_eq!(
         reading(&map, "permissions.defaultMode", "user").value,
         text("acceptEdits")

@@ -402,6 +402,16 @@ fn in_scope(fact: &SettingsKeyFact, layer: &str) -> bool {
     }
 }
 
+/// The value, when knowledge says this layer's file does not get it applied. It is matched
+/// as written.
+fn ignored_value<'a>(fact: &SettingsKeyFact, layer: &str, value: &'a Value) -> Option<&'a str> {
+    let ignored = fact.ignored_values()?;
+    let text = value.as_str()?;
+    (ignored.layers().iter().any(|l| layer_name(*l) == layer)
+        && ignored.values().iter().any(|v| v == text))
+    .then_some(text)
+}
+
 /// Decides one listed key over the layers that set it.
 fn decide(
     key: &Listed<'_>,
@@ -438,6 +448,8 @@ fn decide(
     }
 
     let mut deciding: Vec<&Occurrence<'_>> = Vec::new();
+    // The highest-ranked row whose value knowledge says its layer does not apply.
+    let mut ignored: Option<(usize, String)> = None;
     for occurrence in found {
         let layer = occurrence.layer;
         if !matches!(layer.role, Role::Decides) {
@@ -453,6 +465,16 @@ fn decide(
                 key.item.id()
             );
             unread(&segments, occurrence, fact, note, rows);
+        } else if let Some(value) = ignored_value(fact, layer.name, occurrence.value) {
+            let note = format!(
+                "not applied from {}; knowledge item {}",
+                layer.name,
+                key.item.id()
+            );
+            unread(&segments, occurrence, fact, note, rows);
+            if ignored.as_ref().is_none_or(|(rank, _)| layer.rank < *rank) {
+                ignored = Some((layer.rank, format!("{value} in {}", layer.name)));
+            }
         } else {
             deciding.push(occurrence);
         }
@@ -502,6 +524,26 @@ fn decide(
                 None,
                 shown(occurrence.value),
                 Some(note.clone()),
+            ));
+        }
+        return;
+    }
+
+    // With no row above an ignored one, nothing states what the harness applies instead.
+    if fact.merge() == MergeKind::Scalar
+        && let Some((rank, what)) = &ignored
+        && *rank < best
+    {
+        for occurrence in &deciding {
+            rows.push(row(
+                segments.clone(),
+                occurrence.layer,
+                ReadingStatus::NotDecided,
+                None,
+                shown(occurrence.value),
+                Some(format!(
+                    "{what} is not applied; what applies instead is not stated"
+                )),
             ));
         }
         return;

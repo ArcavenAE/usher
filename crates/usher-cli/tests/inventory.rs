@@ -192,7 +192,7 @@ fn a_source_the_version_does_not_read_prints_unread_with_the_knowledge_item() {
         "{}{LAUNCHER}",
         r#"
 schema_version = 7
-sequence = 9
+sequence = 90
 
 [[item]]
 id = "claude-code.old-settings"
@@ -252,7 +252,7 @@ source = {{ path = "{path}", layer = "managed", read = "first-wins", rank = {ran
         )
     };
     let knowledge = signed(&format!(
-        "schema_version = 7\nsequence = 9\n{}{}{LAUNCHER}",
+        "schema_version = 7\nsequence = 90\n{}{}{LAUNCHER}",
         managed("demo.high", "/etc/claude-code/high.json", 2),
         managed("demo.low", "/etc/claude-code/low.json", 3),
     ));
@@ -837,7 +837,7 @@ source = {{ path = "${{CONFIG_DIR}}/settings.json", layer = "user", read = "read
         )
     };
     let knowledge = signed(&format!(
-        "schema_version = 7\nsequence = 9\n{}{}{}{LAUNCHER}",
+        "schema_version = 7\nsequence = 90\n{}{}{}{LAUNCHER}",
         range("claude-code.early", ">=2.1.317, <2.2.0", ".cfg-early"),
         range("claude-code.late", ">=2.2.0, <2.3.0", ".cfg-late"),
         range("claude-code.last", ">=2.3.0, <3.0.0", ".cfg-last"),
