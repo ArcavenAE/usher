@@ -3038,3 +3038,25 @@ fn auto_and_bypass_in_the_user_file_stay_listed_values() {
         assert_status(&map, "user", ReadingStatus::InEffect);
     }
 }
+
+/// The managed settings page: a `null` removes the key. It is no entry, not an unlisted value.
+#[test]
+fn a_null_in_the_managed_file_is_no_entry() {
+    let rig = Rig::new();
+    let managed = rig.write(
+        &managed_file(&rig),
+        r#"{"model": null, "managedSourcesBehavior": null, "permissions": {"defaultMode": null}}"#,
+    );
+    let user = rig.write(&rig.user_file(), &mode_and_more("plan", "u", "B"));
+    let map = rig.seed_map(&[]);
+    for key in [MODE, "model"] {
+        assert_eq!(
+            from_file(&map, key, &user),
+            vec![(ReadingStatus::InEffect, None)],
+            "{key}"
+        );
+    }
+    for key in [MODE, "model", "managedSourcesBehavior"] {
+        assert!(from_file(&map, key, &managed).is_empty(), "{key}");
+    }
+}
