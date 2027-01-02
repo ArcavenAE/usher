@@ -42,11 +42,11 @@ fn a_keys_item_parses_with_its_key_names_in_file_order() {
 }
 
 #[test]
-fn schema_two_is_refused_and_schema_five_is_read() {
+fn schema_two_is_refused_and_schema_seven_is_read() {
     let two = FILE.replace("schema_version = 7", "schema_version = 2");
     rejects(&two, &["schema 2 is not supported", "reads schema 7"]);
     KnowledgeFile::parse("schema_version = 7\nsequence = 1\n")
-        .expect("schema 6 with no items is valid");
+        .expect("schema 7 with no items is valid");
 }
 
 #[test]
