@@ -123,3 +123,9 @@
 - source_spec: `_bmad-output/planning-artifacts/epics.md`
   summary: deferred on 2027-01-02. A value of the wrong type for a key with no list of valid values is not detected, so the other keys of that file read as decided although Claude Code may skip the whole file.
   evidence: <https://code.claude.com/docs/en/settings#fix-a-broken-settings-file>, read 2027-01-02. The example of a `-p` run drops the whole file for a number given as a string.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. Outside a repository Claude Code keys folder trust on the directory it was started from, and that trust covers the subdirectories apart from a nested repository. usher does not read that record, so the project and local `permissions.allow` rows there read not decided also where Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust>, read 2027-01-02.
+- source_spec: `_bmad-output/planning-artifacts/epics.md`
+  summary: deferred on 2027-01-02. In the configuration home (the home directory, or a directory whose `.claude` is set as `CLAUDE_CONFIG_DIR`, except where that directory is inside a git repository and the local settings are kept at the repository root) the local file's allow rules need no trust. usher does not recognise that place, so without a trusted record, or at the home directory, those rows read not decided although Claude Code applies them.
+  evidence: <https://code.claude.com/docs/en/permissions#when-your-local-settings-file-needs-trust>, read 2027-01-02.

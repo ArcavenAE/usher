@@ -486,7 +486,7 @@ fn trust_gap(context: &LaunchContext, trust: Option<&TrustReading>) -> Option<Tr
         })
     };
     let Some(root) = &context.repo else {
-        return unknown("not in a repository");
+        return unknown("usher does not look up trust outside a repository");
     };
     let same = |a: &Path, b: &Path| {
         a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
@@ -585,6 +585,10 @@ fn decide(
     let mut replaced: Option<(usize, String)> = None;
     for occurrence in found {
         let layer = occurrence.layer;
+        // The managed settings page: a `null` removes the key, so it is no entry.
+        if layer.name == "managed" && occurrence.value.is_null() {
+            continue;
+        }
         if !matches!(layer.role, Role::Decides) {
             let note = format!(
                 "not read from {}; knowledge item {}",

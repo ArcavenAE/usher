@@ -2575,7 +2575,7 @@ fn project_allow_rules_are_not_decided_outside_a_repository_and_at_the_home_dire
     let file = rig.write(&rig.project_file(), &allow(&["Read"]));
     record_trust(&rig, &rig.home(), false);
     for (repo, reason) in [
-        (None, "not in a repository"),
+        (None, "usher does not look up trust outside a repository"),
         (
             Some(rig.home()),
             "the repository root is the home directory",
@@ -2969,7 +2969,11 @@ fn local_allow_rules_are_not_decided_when_trust_is_not_known() {
             "{oops",
             "the trust record was not checked",
         ),
-        (None, r#"{"projects":{}}"#, "not in a repository"),
+        (
+            None,
+            r#"{"projects":{}}"#,
+            "usher does not look up trust outside a repository",
+        ),
         (
             Some(rig.home()),
             r#"{"projects":{}}"#,
