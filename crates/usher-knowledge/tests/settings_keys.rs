@@ -163,7 +163,7 @@ fn a_schema_4_file_is_refused_naming_both_schemas() {
 
 #[test]
 fn the_embedded_file_parses_with_literal_key_paths_only() {
-    let file = KnowledgeFile::embedded().expect("the seed parses under schema 6");
+    let file = KnowledgeFile::embedded().expect("the seed parses under schema 7");
     for item in file.items() {
         if let Some(fact) = item.settings_key() {
             assert!(!fact.key().contains('*'), "{}", item.id());
@@ -178,7 +178,7 @@ fn the_embedded_file_parses_with_literal_key_paths_only() {
 }
 
 /// A control, not a red for new code: the class-to-layer mapping is the existing layer
-/// check, so once schema 6 is accepted this passes against the stub too.
+/// check, so once schema 7 is accepted this passes against the stub too.
 #[test]
 fn a_settings_key_item_of_the_slow_layer_is_refused_control() {
     let text = with(
@@ -254,7 +254,7 @@ fn key_merge_and_sensitive_must_be_named_and_known() {
 }
 
 /// A settings key is a literal path: a name, or names joined by single dots. No `*`
-/// appears anywhere in schema 6, so a child the seed does not list is never matched by
+/// appears anywhere in schema 7, so a child the seed does not list is never matched by
 /// a pattern. The seat key-path wildcard rule is separate.
 #[test]
 fn a_key_path_is_names_joined_by_dots_and_no_star_appears() {
@@ -855,7 +855,7 @@ fn auto_mode_items_carry_the_defaults_rule() {
 
 // ---- I-673 U1: schema 6 and the invariants of the three marks ----
 
-fn schema6(old: &str, new: &str) -> String {
+fn schema7(old: &str, new: &str) -> String {
     with(old, new)
 }
 
@@ -875,11 +875,11 @@ fn a_schema_6_file_is_refused_naming_both_schemas() {
 
 #[test]
 fn the_three_marks_load_on_a_list_key_and_read_back() {
-    let text = schema6(
+    let text = schema7(
         ALLOW,
         r#"settings_key = { key = "permissions.allow", merge = "list-merge", sensitive = false, scopes = ["any"], profile_ownable = true, defaults_rule = true }"#,
     );
-    let file = KnowledgeFile::parse(&text).expect("a schema 6 file with the marks");
+    let file = KnowledgeFile::parse(&text).expect("a schema 7 file with the marks");
     let fact = file
         .items()
         .iter()
@@ -897,7 +897,7 @@ fn the_three_marks_load_on_a_list_key_and_read_back() {
     assert!(
         !plain.profile_ownable() && !plain.defaults_rule() && plain.readable_reason().is_none()
     );
-    accepts(&schema6(
+    accepts(&schema7(
         ALLOW,
         r#"settings_key = { key = "env.DEMO_TOKEN", merge = "scalar", sensitive = true, scopes = ["any"] }"#,
     ));
@@ -905,7 +905,7 @@ fn the_three_marks_load_on_a_list_key_and_read_back() {
 
 #[test]
 fn a_readable_env_child_loads_with_its_reason() {
-    let text = schema6(
+    let text = schema7(
         ALLOW,
         r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = false, scopes = ["any"], readable_reason = "compared to 1, never stored" }"#,
     );
@@ -922,7 +922,7 @@ fn a_readable_env_child_loads_with_its_reason() {
 #[test]
 fn defaults_rule_on_a_key_that_is_not_list_merge_is_refused() {
     rejects(
-        &schema6(
+        &schema7(
             MODEL,
             r#"settings_key = { key = "model", merge = "scalar", sensitive = false, scopes = ["any"], defaults_rule = true }"#,
         ),
@@ -933,7 +933,7 @@ fn defaults_rule_on_a_key_that_is_not_list_merge_is_refused() {
 #[test]
 fn profile_ownable_on_a_key_that_is_not_list_merge_is_refused() {
     rejects(
-        &schema6(
+        &schema7(
             MODEL,
             r#"settings_key = { key = "model", merge = "scalar", sensitive = false, scopes = ["any"], profile_ownable = true }"#,
         ),
@@ -944,7 +944,7 @@ fn profile_ownable_on_a_key_that_is_not_list_merge_is_refused() {
 #[test]
 fn readable_reason_on_a_sensitive_key_is_refused() {
     rejects(
-        &schema6(
+        &schema7(
             ALLOW,
             r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = true, scopes = ["any"], readable_reason = "why" }"#,
         ),
@@ -955,7 +955,7 @@ fn readable_reason_on_a_sensitive_key_is_refused() {
 #[test]
 fn an_env_child_that_is_not_sensitive_needs_a_reason() {
     rejects(
-        &schema6(
+        &schema7(
             ALLOW,
             r#"settings_key = { key = "env.DEMO_FLAG", merge = "scalar", sensitive = false, scopes = ["any"] }"#,
         ),
@@ -966,7 +966,7 @@ fn an_env_child_that_is_not_sensitive_needs_a_reason() {
 /// The allow item with one more field in its `settings_key` table.
 fn allow_with(extra: &str) -> String {
     let body = ALLOW.strip_suffix(" }").expect("an inline table");
-    schema6(ALLOW, &format!("{body}, {extra} }}"))
+    schema7(ALLOW, &format!("{body}, {extra} }}"))
 }
 
 #[test]
@@ -1098,6 +1098,16 @@ fn ignored_values_need_a_non_empty_list_of_layers_and_of_values() {
         (r#"{ layers = [], values = ["fast"] }"#, "`layers`"),
         (r#"{ layers = ["project"] }"#, "`values`"),
         (r#"{ layers = ["project"], values = [] }"#, "`values`"),
+    ] {
+        refused(&model_ignoring(entry), "demo.key-mode", why);
+    }
+}
+
+#[test]
+fn ignored_values_layers_and_values_must_be_lists() {
+    for (entry, why) in [
+        (r#"{ layers = "project", values = ["fast"] }"#, "`layers`"),
+        (r#"{ layers = ["project"], values = "fast" }"#, "`values`"),
     ] {
         refused(&model_ignoring(entry), "demo.key-mode", why);
     }

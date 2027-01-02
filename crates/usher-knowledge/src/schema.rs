@@ -468,7 +468,8 @@ pub enum Scopes {
 }
 
 /// Values of a settings key that the harness does not apply from some layers. It states
-/// nothing about what applies instead.
+/// nothing about what applies instead. A value is compared as written: nothing is trimmed
+/// and case counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoredValues {
     layers: Vec<SourceLayer>,
@@ -481,7 +482,8 @@ impl IgnoredValues {
         &self.layers
     }
 
-    /// The values that are not applied from those layers.
+    /// The values that are not applied from those layers, compared as written (no trimming,
+    /// case counts).
     pub fn values(&self) -> &[String] {
         &self.values
     }
