@@ -461,7 +461,7 @@ fn the_seed_lists_the_default_readable_keys_with_their_merge_kinds() {
         ("permissions.allow", MergeKind::ListMerge),
         ("permissions.deny", MergeKind::ListMerge),
         ("permissions.ask", MergeKind::ListMerge),
-        ("permissions.defaultMode", MergeKind::OwnRule),
+        ("permissions.defaultMode", MergeKind::Scalar),
         ("autoMode.environment", MergeKind::ListMerge),
         ("autoMode.allow", MergeKind::ListMerge),
         ("autoMode.soft_deny", MergeKind::ListMerge),
@@ -728,11 +728,10 @@ fn the_seed_cites_the_model_entry_of_the_settings_reference() {
 }
 
 /// The vendor says `auto` and `bypassPermissions` do not take effect from project or
-/// local settings, and does not say what applies instead. Plain scalar precedence would
-/// print a project `auto` as in effect when the harness ignores it, which is a guess. So
-/// the key has its own rule, keeps the any-file scope, and its summary says why.
+/// local settings. The seed names those values, so the key merges as a scalar and the
+/// reader leaves the ignored ones out. The summary carries the vendor's sentence.
 #[test]
-fn the_seed_gives_default_mode_its_own_rule_with_the_vendors_sentence() {
+fn the_seed_merges_default_mode_as_a_scalar_with_the_vendors_sentence() {
     let file = KnowledgeFile::embedded().expect("the embedded file");
     let item = file
         .items()
@@ -745,7 +744,7 @@ fn the_seed_gives_default_mode_its_own_rule_with_the_vendors_sentence() {
         })
         .expect("the defaultMode item");
     let fact = item.settings_key().expect("a settings-key fact");
-    assert_eq!(fact.merge(), MergeKind::OwnRule);
+    assert_eq!(fact.merge(), MergeKind::Scalar);
     assert_eq!(fact.scopes(), &Scopes::Any);
     assert!(
         item.summary()
