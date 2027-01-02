@@ -2063,3 +2063,247 @@ fn a_linked_state_file_is_still_read() {
         Some(usher_core::TrustState::Trusted)
     );
 }
+
+// ---- Story 1.7, A: a value a layer ignores ----------------------------------------------
+
+const MODE: &str = "permissions.defaultMode";
+const UNSTATED: &str = "what applies instead is not stated";
+
+fn mode(value: &str) -> String {
+    format!(r#"{{"permissions": {{"defaultMode": "{value}"}}}}"#)
+}
+
+fn managed_file(rig: &Rig) -> PathBuf {
+    rig.system.join("etc/claude-code/managed-settings.json")
+}
+
+/// The seeded map with `defaultMode` written to each file given.
+fn mode_map(rig: &Rig, files: &[(PathBuf, &str)]) -> SettingsMap {
+    for (path, value) in files {
+        rig.write(path, &mode(value));
+    }
+    rig.seed_map(&[])
+}
+
+#[track_caller]
+fn assert_ignored(map: &SettingsMap, layer: &str, value: &str) {
+    let row = reading(map, MODE, layer);
+    assert_eq!(
+        row.status,
+        ReadingStatus::Unread,
+        "{value} in {layer} is not applied: {row:?}"
+    );
+    assert_eq!(
+        row.note.as_deref(),
+        Some(
+            format!(
+                "not applied from {layer}; knowledge item claude-code.key-permissions-defaultmode"
+            )
+            .as_str()
+        ),
+        "{row:?}"
+    );
+    assert_eq!(
+        row.value,
+        text(value),
+        "the declared value is shown: {row:?}"
+    );
+}
+
+#[track_caller]
+fn assert_status(map: &SettingsMap, layer: &str, status: ReadingStatus) {
+    let row = reading(map, MODE, layer);
+    assert_eq!(row.status, status, "{layer}: {row:?}");
+}
+
+#[track_caller]
+fn assert_unstated(map: &SettingsMap, layer: &str) {
+    let row = reading(map, MODE, layer);
+    assert_eq!(row.status, ReadingStatus::NotDecided, "{layer}: {row:?}");
+    assert!(note_has(row, UNSTATED), "{layer}: {row:?}");
+}
+
+#[test]
+fn auto_in_the_project_file_is_not_applied_and_what_applies_instead_is_not_stated() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.user_file(), "acceptEdits"),
+            (rig.project_file(), "auto"),
+        ],
+    );
+    assert_ignored(&map, "project", "auto");
+    assert_unstated(&map, "user");
+}
+
+#[test]
+fn bypass_permissions_in_the_local_file_is_not_applied() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.user_file(), "plan"),
+            (rig.local_file(), "bypassPermissions"),
+        ],
+    );
+    assert_ignored(&map, "local", "bypassPermissions");
+    assert_unstated(&map, "user");
+}
+
+#[test]
+fn ignored_rows_in_both_project_and_local_are_each_reported() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.user_file(), "plan"),
+            (rig.project_file(), "auto"),
+            (rig.local_file(), "bypassPermissions"),
+        ],
+    );
+    assert_ignored(&map, "project", "auto");
+    assert_ignored(&map, "local", "bypassPermissions");
+    assert_unstated(&map, "user");
+}
+
+#[test]
+fn an_ignored_value_set_nowhere_else_is_still_reported() {
+    let rig = Rig::new();
+    let map = mode_map(&rig, &[(rig.project_file(), "auto")]);
+    assert_ignored(&map, "project", "auto");
+    assert_eq!(readings(&map, MODE).len(), 1);
+}
+
+#[test]
+fn auto_takes_effect_from_the_user_file_and_from_the_managed_file() {
+    let rig = Rig::new();
+    let map = mode_map(&rig, &[(rig.user_file(), "auto")]);
+    assert_status(&map, "user", ReadingStatus::InEffect);
+
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[(managed_file(&rig), "auto"), (rig.user_file(), "plan")],
+    );
+    assert_status(&map, "managed", ReadingStatus::InEffect);
+    assert_status(&map, "user", ReadingStatus::Shadowed);
+}
+
+#[test]
+fn a_project_value_that_is_not_ignored_takes_effect_over_the_user_value() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.user_file(), "acceptEdits"),
+            (rig.project_file(), "plan"),
+        ],
+    );
+    assert_status(&map, "project", ReadingStatus::InEffect);
+    assert_status(&map, "user", ReadingStatus::Shadowed);
+}
+
+#[test]
+fn a_managed_value_above_an_ignored_row_shadows_everything_below() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (managed_file(&rig), "plan"),
+            (rig.project_file(), "auto"),
+            (rig.user_file(), "acceptEdits"),
+        ],
+    );
+    assert_status(&map, "managed", ReadingStatus::InEffect);
+    assert_ignored(&map, "project", "auto");
+    assert_status(&map, "user", ReadingStatus::Shadowed);
+}
+
+#[test]
+fn a_local_value_above_an_ignored_project_row_takes_effect() {
+    let rig = Rig::new();
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.local_file(), "plan"),
+            (rig.project_file(), "auto"),
+            (rig.user_file(), "acceptEdits"),
+        ],
+    );
+    assert_status(&map, "local", ReadingStatus::InEffect);
+    assert_ignored(&map, "project", "auto");
+    assert_status(&map, "user", ReadingStatus::Shadowed);
+}
+
+/// A layer above that cannot be read may hold the value that wins, so nothing below it
+/// reads in effect or shadowed.
+#[test]
+fn an_unreadable_layer_above_leaves_the_rows_below_not_decided() {
+    for broken_is_managed in [true, false] {
+        let rig = Rig::new();
+        let broken = if broken_is_managed {
+            managed_file(&rig)
+        } else {
+            rig.local_file()
+        };
+        rig.write(&broken, "{");
+        let map = mode_map(
+            &rig,
+            &[(rig.project_file(), "auto"), (rig.user_file(), "plan")],
+        );
+        assert_ignored(&map, "project", "auto");
+        assert_status(&map, "user", ReadingStatus::NotDecided);
+    }
+}
+
+#[test]
+fn a_row_above_that_is_not_decided_shadows_nothing() {
+    let rig = Rig::new();
+    rig.write(&managed_file(&rig), "{");
+    let map = mode_map(
+        &rig,
+        &[
+            (rig.local_file(), "plan"),
+            (rig.project_file(), "auto"),
+            (rig.user_file(), "acceptEdits"),
+        ],
+    );
+    assert_status(&map, "local", ReadingStatus::NotDecided);
+    assert_ignored(&map, "project", "auto");
+    assert_status(&map, "user", ReadingStatus::NotDecided);
+}
+
+/// Which key, layer and value are ignored is knowledge, not a constant in the reader.
+#[test]
+fn an_ignored_value_named_by_another_knowledge_file_is_honoured() {
+    let rig = Rig::new();
+    let knowledge = format!(
+        "{FIXTURE}\n{}",
+        r#"[[item]]
+id = "claude-code.fx-mode"
+harness = "claude-code"
+layer = "fast"
+class = "settings-keys"
+versions = ">=2.1.317, <3.0.0"
+summary = "A key with a value one layer ignores."
+reference = { kind = "vendor-docs", locator = "https://example.test/docs/mode" }
+last_verified = 2026-11-20
+settings_key = { key = "fx.mode", merge = "scalar", sensitive = false, scopes = ["any"], ignored_values = { layers = ["local"], values = ["danger"] } }
+"#
+    );
+    rig.write(&rig.user_file(), r#"{"fx": {"mode": "danger"}}"#);
+    rig.write(&rig.local_file(), r#"{"fx": {"mode": "danger"}}"#);
+    let adapter = rig.adapter(KnowledgeFile::parse(&knowledge).expect("fixture"));
+    let context = rig.context(&[]);
+    let listing = rig.listing(&adapter, &context);
+    let map = adapter.map_settings(&listing, &context).expect("a map");
+    let local = reading(&map, "fx.mode", "local");
+    assert_eq!(local.status, ReadingStatus::Unread, "{local:?}");
+    assert_eq!(
+        local.note.as_deref(),
+        Some("not applied from local; knowledge item claude-code.fx-mode")
+    );
+    let user = reading(&map, "fx.mode", "user");
+    assert_eq!(user.status, ReadingStatus::NotDecided, "{user:?}");
+}
